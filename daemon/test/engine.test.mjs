@@ -80,6 +80,11 @@ test("two desktops sharing a sync identity exchange store documents", async () =
     engineA.setStore("notes", "todo", { text: "from A", done: false });
     await waitFor(() => configs.b.store["notes/todo"]?.value?.text === "from A");
 
+    await waitFor(() => engineA.snapshot().peers.list.some((peer) => peer.device === "B"));
+    await waitFor(() => engineB.snapshot().peers.list.some((peer) => peer.device === "A"));
+    assert.equal(engineA.snapshot().peers.online, 1);
+    assert.equal(engineB.snapshot().peers.online, 1);
+
     const seenOnB = engineB.snapshot();
     assert.equal(seenOnB.identities.length, 1);
     assert.equal(seenOnB.identities[0].label, "Shared");

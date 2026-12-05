@@ -24,6 +24,7 @@ function commandFromArgv(argv) {
   if (group === "--stop" || group === "stop") return { cmd: "shutdown" };
   if (group === "status") return { cmd: "status" };
   if (group === "invite") return { cmd: "invite" };
+  if (group === "device" || group === "devices") return { cmd: "device.setName", name: action || rest.join(" ") };
   if (group === "identity" || group === "identity-vault") {
     if (action === "generate" || action === "new") return { cmd: "identity.generate", label: rest.join(" ") };
     if (action === "import") return { cmd: "identity.import", nsec: rest[0] || "", label: rest.slice(1).join(" ") };

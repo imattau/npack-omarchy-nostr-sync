@@ -29,6 +29,9 @@ Item {
   readonly property var sync: status && status.sync ? status.sync : ({})
   readonly property var identities: status && status.identities ? status.identities : []
   readonly property var discovered: relay && relay.discovered ? relay.discovered : []
+  readonly property var peerList: status && status.peers && status.peers.list ? status.peers.list : []
+  readonly property int peersOnline: status && status.peers ? Number(status.peers.online) || 0 : 0
+  readonly property int relayClients: Number(relay.clients) || 0
   readonly property var space: status && status.space ? status.space : ({})
 
   readonly property bool autoMode: relay.mode === "auto"
@@ -167,6 +170,15 @@ Item {
     if (!value) return "—"
     if (root.revealSecret) return String(value)
     return "nsec1" + "•".repeat(20)
+  }
+
+  function relativeTime(timestamp) {
+    var seconds = Math.max(0, Math.round((Date.now() - Number(timestamp)) / 1000))
+    if (seconds < 90) return strings.t("connections.now")
+    var minutes = Math.round(seconds / 60)
+    if (minutes < 60) return strings.tn("connections.minutes", minutes).arg(Commons.I18n.formatNumber(minutes))
+    var hours = Math.round(minutes / 60)
+    return strings.tn("connections.hours", hours).arg(Commons.I18n.formatNumber(hours))
   }
 
   function lastSyncLabel() {
@@ -525,6 +537,135 @@ Item {
                     else root.openView("join")
                   }
                 }
+              }
+            }
+          }
+
+          // ---------------------------------------------------- connections
+          Rectangle {
+            width: parent.width
+            height: connectionsInner.implicitHeight + root.pad * 2
+            radius: Style.cornerRadius
+            color: root.surface
+
+            Column {
+              id: connectionsInner
+              x: root.pad
+              y: root.pad
+              width: parent.width - root.pad * 2
+              spacing: Style.space(6)
+
+              Item {
+                width: parent.width
+                height: Math.max(connectionsTitle.implicitHeight, relayClientsText.implicitHeight)
+
+                PanelSectionHeader {
+                  id: connectionsTitle
+                  text: strings.t("connections.title")
+                  foreground: root.fg
+                  fontSize: Style.font.caption
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                PlainText {
+                  id: relayClientsText
+                  visible: root.hosting
+                  text: strings.tn("connections.relayClients", root.relayClients)
+                    .arg(Commons.I18n.formatNumber(root.relayClients))
+                  color: root.faint
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+
+              Row {
+                spacing: Style.space(6)
+
+                Rectangle {
+                  width: Style.space(6)
+                  height: width
+                  radius: width / 2
+                  color: root.peersOnline > 0 ? root.accent : root.faint
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                PlainText {
+                  text: root.peersOnline > 0
+                    ? strings.tn("connections.online", root.peersOnline)
+                        .arg(Commons.I18n.formatNumber(root.peersOnline))
+                    : strings.t("connections.none")
+                  color: root.peersOnline > 0 ? root.fg : root.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+
+              Repeater {
+                model: root.peerList.slice(0, 4)
+                delegate: Item {
+                  required property var modelData
+                  width: connectionsInner.width
+                  height: peerRow.implicitHeight + Style.space(4)
+
+                  Row {
+                    id: peerRow
+                    width: parent.width
+                    spacing: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Rectangle {
+                      width: Style.space(6)
+                      height: width
+                      radius: width / 2
+                      color: modelData.online ? root.accent : root.faint
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Column {
+                      width: Math.max(0, parent.width - seenText.width - Style.space(18))
+                      spacing: 0
+
+                      PlainText {
+                        width: parent.width
+                        text: modelData.device || strings.t("connections.desktop")
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        elide: Text.ElideRight
+                      }
+                      PlainText {
+                        width: parent.width
+                        text: String(modelData.npub).slice(0, 20) + "…"
+                        color: root.faint
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                    }
+
+                    PlainText {
+                      id: seenText
+                      text: modelData.online ? strings.t("connections.now") : root.relativeTime(modelData.lastSeen)
+                      color: root.faint
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                  }
+                }
+              }
+
+              PlainText {
+                width: parent.width
+                visible: root.peerList.length === 0
+                text: strings.t("connections.hint")
+                color: root.faint
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
               }
             }
           }

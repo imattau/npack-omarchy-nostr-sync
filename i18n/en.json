@@ -107,5 +107,26 @@
   "tooltip.connecting": "Nostr Sync · connecting…",
   "tooltip.paused": "Nostr Sync · paused",
   "identities.remove": "Remove",
-  "identities.onlyOneHint": "The sync identity can't be removed. Add another identity first."
+  "identities.onlyOneHint": "The sync identity can't be removed. Add another identity first.",
+  "connections.title": "Connections",
+  "connections.online": {
+    "one": "%1 desktop online",
+    "other": "%1 desktops online"
+  },
+  "connections.none": "No other desktops online",
+  "connections.relayClients": {
+    "one": "%1 relay connection",
+    "other": "%1 relay connections"
+  },
+  "connections.desktop": "Desktop",
+  "connections.now": "active now",
+  "connections.minutes": {
+    "one": "%1 min ago",
+    "other": "%1 min ago"
+  },
+  "connections.hours": {
+    "one": "%1 h ago",
+    "other": "%1 h ago"
+  },
+  "connections.hint": "Start Nostr Sync on another desktop with this identity to see it here."
 }

@@ -85,7 +85,9 @@ omarchy-nostr-sync relay autoconnect on
 
 ## Panel
 
-Left-click the bar icon opens the panel; right-click runs a sync now. The panel is split into three cards — **Relay**, **Sharing**, and **Identity vault** — plus a fixed footer with the last-sync time and **Sync now**. Relay role buttons, auto-connect, and the three sharing switches are grouped by purpose; **Invite**, **Join**, **Add identity**, and **Rename** each open a dedicated view with a back button, so typing and pairing never mix with the status read-out. Dynamic text is rendered as plain text, so labels and errors from another desktop cannot inject markup.
+Left-click the bar icon opens the panel; right-click runs a sync now. The panel is split into four cards — **Relay**, **Connections**, **Sharing**, and **Identity vault** — plus a fixed footer with the last-sync time and **Sync now**. **Connections** shows the relay's client count and which other desktops are online, with their device name and last-seen time. Relay role buttons, auto-connect, and the three sharing switches are grouped by purpose; **Invite**, **Join**, **Add identity**, and **Rename** each open a dedicated view with a back button, so typing and pairing never mix with the status read-out. Dynamic text is rendered as plain text, so labels and errors from another desktop cannot inject markup.
+
+Each desktop publishes a small encrypted presence document every 30 seconds. Presence carries only the device name and a timestamp, is NIP-44 encrypted to the sync identity, and exists so the Connections card can distinguish online desktops from ones last seen earlier.
 
 ## CLI
 
@@ -93,6 +95,7 @@ The bundled CLI talks to the same control socket as the widget:
 
 ```sh
 omarchy-nostr-sync status
+omarchy-nostr-sync device "Laptop"
 omarchy-nostr-sync invite
 omarchy-nostr-sync join <nsec> [ws://relay:7777] [label]
 omarchy-nostr-sync relay auto | host | join [url] | off | port 7777 | autoconnect on|off

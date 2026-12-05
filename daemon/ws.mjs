@@ -215,7 +215,19 @@ export class WebSocketConnection extends EventEmitter {
     payload.write(reason, 2);
     this.writeFrame(0x8, payload);
     this.closed = true;
-    this.socket.end();
+    const socket = this.socket;
+    socket.end();
+    // `end()` waits for the peer to finish; a peer that never answers would
+    // leave the relay counting a dead client. Tear the socket down shortly
+    // after the close frame has had a chance to leave.
+    const timer = setTimeout(() => {
+      try {
+        if (!socket.destroyed) socket.destroy();
+      } catch {
+        // already gone
+      }
+    }, 1000);
+    timer.unref?.();
     this.emit("close", code, reason);
   }
 

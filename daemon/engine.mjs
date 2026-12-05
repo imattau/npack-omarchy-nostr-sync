@@ -26,6 +26,9 @@ import { normalizeAgent, agentFingerprint, readAgentSettings, mergeAgents, rewir
 const EVENT_KIND = 30078;
 const TAG_PREFIX = "omarchy-sync:1";
 const DOC_MAX = 120_000;
+/// A peer is shown online if its presence event is recent. Presence is
+/// published every 30 s, so this tolerates one missed interval.
+const PEER_ONLINE_MS = 95_000;
 
 function safePart(value) {
   return String(value || "")
@@ -60,7 +63,9 @@ export class SyncEngine {
     this.pingTimer = null;
     this.lookTimer = null;
     this.agentTimer = null;
+    this.presenceTimer = null;
     this.lookStarted = false;
+    this.peers = new Map();
 
     this.remote = new Map();
     this.pendingAgentDocs = new Map();
@@ -145,6 +150,12 @@ export class SyncEngine {
     }, 10000);
     this.agentTimer = setInterval(() => this.pollAgents(), 25000);
     this.agentTimer.unref?.();
+
+    this.presenceTimer = setInterval(() => this.publishPresence(), 30000);
+    this.presenceTimer.unref?.();
+    setTimeout(() => {
+      if (this.running) this.publishPresence();
+    }, 3000);
   }
 
   stop() {
@@ -154,10 +165,13 @@ export class SyncEngine {
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.lookTimer) clearInterval(this.lookTimer);
     if (this.agentTimer) clearInterval(this.agentTimer);
+    if (this.presenceTimer) clearInterval(this.presenceTimer);
     if (this.agentApplyTimer) clearTimeout(this.agentApplyTimer);
     this.reconnectTimer = null;
     this.lookTimer = null;
     this.agentTimer = null;
+    this.presenceTimer = null;
+    this.peers.clear();
     if (this.ws) {
       try {
         this.ws.close(1000, "engine stopping");
@@ -171,6 +185,7 @@ export class SyncEngine {
   restart() {
     this.stop();
     this.remote.clear();
+    this.peers.clear();
     this.synced = false;
     this.start();
   }
@@ -275,6 +290,7 @@ export class SyncEngine {
       if (remote && remote.updatedAt >= local.updatedAt) continue;
       this.publish(docId, local.payload, local.updatedAt);
     }
+    this.publishPresence();
     this.changed();
   }
 
@@ -300,6 +316,13 @@ export class SyncEngine {
     const updatedAt = Number(envelope.updatedAt);
     if (!Number.isFinite(updatedAt) || updatedAt <= 0) return;
 
+    // Presence carries the sender's own clock so a stored presence event from
+    // an offline desktop does not look current just because it arrived now.
+    const presenceAt = docId.startsWith("presence:")
+      ? Math.min(Date.now(), Number(envelope.payload && envelope.payload.at) || updatedAt)
+      : Date.now();
+    this.notePeer(event.pubkey, envelope.device, presenceAt);
+
     const previous = this.remote.get(docId);
     if (previous && previous.updatedAt >= updatedAt) return;
     this.remote.set(docId, { updatedAt, event, payload: envelope.payload });
@@ -318,6 +341,34 @@ export class SyncEngine {
       this.setError(`apply ${docId}: ${String(error.message || error).slice(0, 200)}`);
     }
     this.lastSyncAt = Date.now();
+  }
+
+  notePeer(pubkey, device, at) {
+    if (!pubkey || pubkey === this.config.machine.pubkey) return;
+    const current = this.peers.get(pubkey);
+    if (current && current.lastSeen >= at) {
+      if (!current.device && device) {
+        current.device = String(device).slice(0, 60);
+        this.changed();
+      }
+      return;
+    }
+    this.peers.set(pubkey, {
+      pubkey,
+      device: String(device || (current && current.device) || "").slice(0, 60),
+      lastSeen: at,
+    });
+    this.changed();
+  }
+
+  publishPresence() {
+    if (!this.running || !this.connected) return;
+    const now = Date.now();
+    this.publish(
+      `presence:${this.config.machine.pubkey}`,
+      { device: this.config.deviceName, at: now },
+      now,
+    );
   }
 
   applyRemote(docId, payload, updatedAt, author) {
@@ -511,7 +562,8 @@ export class SyncEngine {
   publish(docId, payload, updatedAt) {
     const space = this.space();
     if (!this.ws || !this.connected || !space) return false;
-    if (!this.config.sync[categoryFor(docId)]) return false;
+    const category = categoryFor(docId);
+    if (category !== "presence" && !this.config.sync[category]) return false;
     const envelope = { v: 1, docId, updatedAt, device: this.config.deviceName, payload };
     let content;
     try {
@@ -915,6 +967,23 @@ export class SyncEngine {
         wallpaper: this.config.look.lastPublished?.wallpaper || "",
         lastAppliedAt: this.config.look.lastAppliedAt || 0,
       },
+      peers: (() => {
+        const now = Date.now();
+        const peers = Array.from(this.peers.values())
+          .sort((a, b) => b.lastSeen - a.lastSeen)
+          .slice(0, 8)
+          .map((peer) => ({
+            pubkey: peer.pubkey,
+            npub: encodeNpub(peer.pubkey),
+            device: peer.device,
+            lastSeen: peer.lastSeen,
+            online: now - peer.lastSeen < PEER_ONLINE_MS,
+          }));
+        return {
+          online: peers.filter((peer) => peer.online).length,
+          list: peers,
+        };
+      })(),
     };
   }
 
@@ -943,6 +1012,7 @@ function categoryFor(docId) {
   if (docId === "look") return "look";
   if (docId.startsWith("agent:")) return "agents";
   if (docId.startsWith("store:")) return "store";
+  if (docId.startsWith("presence:")) return "presence";
   return "identities";
 }
 

@@ -97,11 +97,14 @@ function statusSnapshot() {
     snapshot.relay.lanUrl = `ws://${lanAddress()}:${config.relay.port}`;
     snapshot.relay.role = "host";
     snapshot.relay.hosting = true;
+    snapshot.relay.clients = relay ? relay.stats().connections : 0;
   } else if (config.relay.mode === "join" || config.relay.mode === "auto") {
     snapshot.relay.role = snapshot.relay.connected ? "join" : "idle";
+    snapshot.relay.clients = snapshot.relay.connected ? 1 : 0;
   } else {
     snapshot.relay.role = "off";
     snapshot.relay.hosting = false;
+    snapshot.relay.clients = 0;
   }
   snapshot.relay.error = relayError || snapshot.relay.error;
   return snapshot;
