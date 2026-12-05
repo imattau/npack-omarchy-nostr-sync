@@ -1,0 +1,94 @@
+name: Release npack package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - name: Check out plugin
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npack
+        run: cargo install --git https://github.com/imattau/npack --tag v0.11.6 --locked npack
+
+      - name: Determine and check release version
+        id: release
+        shell: bash
+        run: |
+          manifest_version=$(jq -r .version manifest.json)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            test "$version" = "$manifest_version" || {
+              echo "Tag $GITHUB_REF_NAME does not match manifest version $manifest_version" >&2
+              exit 1
+            }
+          else
+            version="$manifest_version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build npack archive
+        env:
+          PUBLISHER: ${{ vars.NOSTR_PUBLISHER || 'npub1g3vdg46zq7xpkmtdnta7l8u9684zd2p4e9wrp3xd7wv4xk7vq03svh653x' }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          packaging/build-npk.sh "$VERSION" "$PUBLISHER" package-output
+          (cd package-output && sha256sum --check SHA256SUMS)
+          npack verify "package-output/npack-omarchy-nostr-sync-${VERSION}.manifest.json"
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            package-output/*.npk
+            package-output/*.manifest.json
+            package-output/SHA256SUMS
+
+      - name: Publish signed package to Nostr
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          NOSTR_SECRET_KEY: ${{ secrets.NOSTR_SECRET_KEY }}
+          NOSTR_RELAYS: ${{ vars.NOSTR_RELAYS }}
+          VERSION: ${{ steps.release.outputs.version }}
+        shell: bash
+        run: |
+          test -n "$NOSTR_SECRET_KEY" || { echo "Set NOSTR_SECRET_KEY in the release environment" >&2; exit 1; }
+          if [[ -z "$NOSTR_RELAYS" ]]; then
+            NOSTR_RELAYS=$(cat <<'RELAYS'
+          wss://nos.lol
+          wss://relay.ditto.pub
+          wss://relay.primal.net
+          wss://nostr-01.yakihonne.com
+          wss://relay.damus.io
+          RELAYS
+          )
+          fi
+          relay_args=()
+          while IFS= read -r relay; do
+            [[ -z "${relay//[[:space:]]/}" ]] && continue
+            relay_args+=(--relay "$relay")
+          done <<< "$NOSTR_RELAYS"
+          artifact="npack-omarchy-nostr-sync-${VERSION}-linux-any.npk"
+          manifest="package-output/npack-omarchy-nostr-sync-${VERSION}.manifest.json"
+          release_base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          icon_source="packaging/npack-omarchy-nostr-sync.svg"
+          icon_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/${icon_source}"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/check.npk" "${release_base}/${artifact}"
+          cmp "$RUNNER_TEMP/check.npk" "package-output/${artifact}"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/check-icon.svg" "$icon_url"
+          cmp "$RUNNER_TEMP/check-icon.svg" "$icon_source"
+          npack publish "$manifest" --secret-key "$NOSTR_SECRET_KEY" \
+            "${relay_args[@]}" --artifact-url "${release_base}/${artifact}" --icon-url "$icon_url"

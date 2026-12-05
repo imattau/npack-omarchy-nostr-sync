@@ -1,0 +1,254 @@
+// A small private Nostr relay (NIP-01) with JSON persistence.
+//
+// It understands exactly what this plugin's client uses: EVENT, REQ, CLOSE
+// and replaceable application events (kind 30078). Content is end-to-end
+// encrypted by the client, so the relay only ever holds ciphertext.
+
+import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import { verifyEvent } from "./nostr.mjs";
+
+const MAX_EVENTS = 5000;
+const MAX_SUBSCRIPTIONS = 64;
+const MAX_FILTERS = 8;
+
+function isReplaceable(kind) {
+  return kind === 0 || kind === 3 || (kind >= 10000 && kind < 20000);
+}
+
+function isParameterizedReplaceable(kind) {
+  return kind >= 30000 && kind < 40000;
+}
+
+function tagValue(event, name) {
+  const tag = (event.tags || []).find((entry) => Array.isArray(entry) && entry[0] === name);
+  return tag && typeof tag[1] === "string" ? tag[1] : "";
+}
+
+function replaceableKey(event) {
+  if (isParameterizedReplaceable(event.kind)) return `${event.kind}:${event.pubkey}:${tagValue(event, "d")}`;
+  if (isReplaceable(event.kind)) return `${event.kind}:${event.pubkey}`;
+  return "";
+}
+
+function matchesFilter(event, filter) {
+  if (!filter || typeof filter !== "object") return false;
+  if (Array.isArray(filter.ids) && !filter.ids.includes(event.id)) return false;
+  if (Array.isArray(filter.authors) && !filter.authors.includes(event.pubkey)) return false;
+  if (Array.isArray(filter.kinds) && !filter.kinds.includes(event.kind)) return false;
+  if (Number.isSafeInteger(filter.since) && event.created_at < filter.since) return false;
+  if (Number.isSafeInteger(filter.until) && event.created_at > filter.until) return false;
+  for (const [key, values] of Object.entries(filter)) {
+    if (key.length !== 2 || key[0] !== "#" || !Array.isArray(values)) continue;
+    const eventValue = tagValue(event, key[1]);
+    if (!values.includes(eventValue)) return false;
+  }
+  return true;
+}
+
+export class Relay {
+  constructor({ path, log = () => {}, onChange = () => {} }) {
+    this.path = path;
+    this.log = log;
+    this.onChange = onChange;
+    this.events = [];
+    this.byId = new Map();
+    this.subscriptions = new Map(); // connection -> Map(subId -> filters[])
+    this.saveTimer = null;
+    this.loaded = false;
+    this.lastEventAt = 0;
+    this.eventCount = 0;
+  }
+
+  async load() {
+    try {
+      const raw = await readFile(this.path, "utf8");
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.events) ? parsed.events : [];
+      for (const event of list) {
+        if (!event || typeof event.id !== "string" || typeof event.pubkey !== "string") continue;
+        if (!Number.isSafeInteger(event.created_at) || !Number.isSafeInteger(event.kind)) continue;
+        if (this.byId.has(event.id)) continue;
+        this.byId.set(event.id, event);
+        this.events.push(event);
+      }
+      this.events.sort((a, b) => a.created_at - b.created_at);
+      this.log(`relay loaded ${this.events.length} events`);
+    } catch (error) {
+      if (error.code !== "ENOENT") this.log(`relay store unreadable: ${error.message}`);
+    }
+    this.loaded = true;
+  }
+
+  scheduleSave() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(async () => {
+      this.saveTimer = null;
+      try {
+        await mkdir(dirname(this.path), { recursive: true });
+        const temporary = `${this.path}.tmp`;
+        await writeFile(temporary, JSON.stringify({ version: 1, events: this.events }), { mode: 0o600 });
+        await rename(temporary, this.path);
+      } catch (error) {
+        this.log(`relay save failed: ${error.message}`);
+      }
+    }, 750);
+    this.saveTimer.unref?.();
+  }
+
+  store(event) {
+    const existing = this.byId.get(event.id);
+    if (existing) return false;
+
+    const key = replaceableKey(event);
+    if (key) {
+      // Newest wins; an older arrive-late copy is dropped.
+      const current = this.events.find((candidate) => replaceableKey(candidate) === key);
+      if (current) {
+        if (current.created_at > event.created_at
+          || (current.created_at === event.created_at && current.id >= event.id)) {
+          return false;
+        }
+        this.remove(current.id);
+      }
+    }
+
+    this.byId.set(event.id, event);
+    this.events.push(event);
+    this.lastEventAt = Date.now();
+    this.eventCount += 1;
+
+    if (this.events.length > MAX_EVENTS) {
+      this.events.sort((a, b) => a.created_at - b.created_at);
+      const excess = this.events.length - MAX_EVENTS;
+      for (let i = 0; i < excess; i++) this.remove(this.events[0].id);
+    }
+
+    this.scheduleSave();
+    this.onChange();
+    return true;
+  }
+
+  remove(id) {
+    const index = this.events.findIndex((event) => event.id === id);
+    if (index !== -1) this.events.splice(index, 1);
+    this.byId.delete(id);
+  }
+
+  query(filters) {
+    const results = [];
+    const seen = new Set();
+    for (const filter of filters) {
+      const limit = Number.isSafeInteger(filter.limit) && filter.limit > 0 ? filter.limit : Infinity;
+      let matched = 0;
+      // Newest first, as Nostr clients expect `limit` to mean.
+      for (let i = this.events.length - 1; i >= 0 && matched < limit; i--) {
+        const event = this.events[i];
+        if (!matchesFilter(event, filter)) continue;
+        matched += 1;
+        if (seen.has(event.id)) continue;
+        seen.add(event.id);
+        results.push(event);
+      }
+    }
+    return results.sort((a, b) => a.created_at - b.created_at);
+  }
+
+  broadcast(event) {
+    for (const [connection, subs] of this.subscriptions) {
+      for (const filters of subs.values()) {
+        if (!filters.some((filter) => matchesFilter(event, filter))) continue;
+        connection.send(JSON.stringify(["EVENT", event]));
+        break;
+      }
+    }
+  }
+
+  handle(connection, raw) {
+    let message;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      connection.send(JSON.stringify(["NOTICE", "invalid: could not parse message"]));
+      return;
+    }
+    if (!Array.isArray(message) || message.length === 0) {
+      connection.send(JSON.stringify(["NOTICE", "invalid: expected an array"]));
+      return;
+    }
+    const [type] = message;
+
+    if (type === "EVENT") {
+      const event = message[1];
+      if (!event || typeof event !== "object") {
+        connection.send(JSON.stringify(["NOTICE", "invalid: missing event"]));
+        return;
+      }
+      if (!verifyEvent(event)) {
+        connection.send(JSON.stringify(["OK", String(event.id || ""), false, "invalid: bad id or signature"]));
+        return;
+      }
+      const added = this.store(event);
+      connection.send(JSON.stringify(["OK", event.id, true, added ? "" : "duplicate: already stored"]));
+      if (added) this.broadcast(event);
+      return;
+    }
+
+    if (type === "REQ") {
+      const subId = String(message[1] || "");
+      if (!subId || subId.length > 64) {
+        connection.send(JSON.stringify(["CLOSED", subId, "invalid: bad subscription id"]));
+        return;
+      }
+      if (!this.subscriptions.has(connection)) this.subscriptions.set(connection, new Map());
+      const subs = this.subscriptions.get(connection);
+      if (subs.size >= MAX_SUBSCRIPTIONS && !subs.has(subId)) {
+        connection.send(JSON.stringify(["CLOSED", subId, "error: too many subscriptions"]));
+        return;
+      }
+      const filters = message.slice(2, 2 + MAX_FILTERS).filter((filter) => filter && typeof filter === "object");
+      if (filters.length === 0) {
+        connection.send(JSON.stringify(["CLOSED", subId, "invalid: no filters"]));
+        return;
+      }
+      subs.set(subId, filters);
+      for (const event of this.query(filters)) connection.send(JSON.stringify(["EVENT", event, subId]));
+      connection.send(JSON.stringify(["EOSE", subId]));
+      return;
+    }
+
+    if (type === "CLOSE") {
+      const subId = String(message[1] || "");
+      this.subscriptions.get(connection)?.delete(subId);
+      return;
+    }
+
+    if (type === "AUTH") {
+      // This relay has no authenticated tier; AUTH is accepted so ordinary
+      // Nostr clients do not stall waiting for an OK.
+      const event = message[1];
+      if (event && typeof event.id === "string") {
+        connection.send(JSON.stringify(["OK", event.id, true, ""]));
+      }
+      return;
+    }
+
+    connection.send(JSON.stringify(["NOTICE", `unsupported: ${type}`]));
+  }
+
+  attach(connection) {
+    this.subscriptions.set(connection, new Map());
+    connection.on("message", (raw) => this.handle(connection, raw));
+    connection.on("close", () => this.subscriptions.delete(connection));
+    connection.send(JSON.stringify(["NOTICE", "omarchy-nostr-sync relay"]));
+  }
+
+  stats() {
+    return {
+      events: this.events.length,
+      connections: this.subscriptions.size,
+      lastEventAt: this.lastEventAt,
+      eventsReceived: this.eventCount,
+    };
+  }
+}
