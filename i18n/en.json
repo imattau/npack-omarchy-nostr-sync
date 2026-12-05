@@ -71,7 +71,7 @@
   "identities.labelOptional": "Label (optional)",
   "identities.or": "or",
   "identities.notDefaultNote": "New identities go into the vault. Use one for sync from the list.",
-  "identities.switchWarning": "Changing the sync identity starts a new sync group.",
+  "identities.switchWarning": "Changing the sync identity starts a new sync group. The SYNC identity can't be removed until another is chosen.",
   "identities.labelPlaceholder": "Laptop, work, agent…",
   "identities.nsecPlaceholder": "nsec1…",
   "identities.reveal": "Show",
@@ -105,5 +105,7 @@
   "relay.changeTip": "Choose another relay or enter its address",
   "join.discoveryError": "Automatic discovery is unavailable. Enter the relay address.",
   "tooltip.connecting": "Nostr Sync · connecting…",
-  "tooltip.paused": "Nostr Sync · paused"
+  "tooltip.paused": "Nostr Sync · paused",
+  "identities.remove": "Remove",
+  "identities.onlyOneHint": "The sync identity can't be removed. Add another identity first."
 }

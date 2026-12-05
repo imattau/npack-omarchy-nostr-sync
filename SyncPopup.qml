@@ -760,11 +760,14 @@ Item {
 
                       Button {
                         visible: modelData.isDefault !== true
-                        text: root.confirmDelete === modelData.pubkey ? strings.t("identities.confirm") : "󰆴"
+                        text: root.confirmDelete === modelData.pubkey
+                          ? strings.t("identities.confirm")
+                          : strings.t("identities.remove")
                         tooltipText: strings.t("identities.delete")
                         foreground: root.confirmDelete === modelData.pubkey ? root.urgent : root.muted
-                        fontSize: root.confirmDelete === modelData.pubkey ? Style.font.caption : Style.font.bodySmall
-                        horizontalPadding: Style.space(4)
+                        bordered: true
+                        fontSize: Style.font.caption
+                        horizontalPadding: Style.space(6)
                         verticalPadding: Style.space(2)
                         onClicked: {
                           if (root.confirmDelete === modelData.pubkey) {
@@ -779,6 +782,16 @@ Item {
                     }
                   }
                 }
+              }
+
+              PlainText {
+                width: parent.width
+                visible: root.identities.length === 1
+                text: strings.t("identities.onlyOneHint")
+                color: root.faint
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
               }
 
               PlainText {
