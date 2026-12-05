@@ -138,3 +138,26 @@ omarchy agent look plugin ..
 The tests pin the cryptography against published vectors (BIP-340 and NIP-44 v2), exercise the relay, and run two engines that exchange an encrypted store document and an unrelated engine that cannot read it.
 
 `OMARCHY_SYNC_DRY_RUN=1` makes look/agent application a no-op, for tests. `OMARCHY_SYNC_SOCKET` overrides the control socket path.
+
+## Publishing
+
+Packages are published under `npub1g3vdg46zq7xpkmtdnta7l8u9684zd2p4e9wrp3xd7wv4xk7vq03svh653x`, the same publisher as Nostr Navigator and the other npack Omarchy plugins.
+
+The release workflow builds and verifies the package, creates a GitHub release, and publishes the signed npack release event. It needs the publisher key in the repository's `release` environment:
+
+```sh
+gh secret set NOSTR_SECRET_KEY --env release -R imattau/npack-omarchy-nostr-sync
+```
+
+Then tag the version in `manifest.json`:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+To publish without GitHub, after building:
+
+```sh
+NOSTR_SECRET_KEY=... packaging/publish-local.sh 0.2.0
+```
