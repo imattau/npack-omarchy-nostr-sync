@@ -48,4 +48,11 @@ omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 if ! omarchy plugin enable "$plugin_id" --section right; then
   echo "npack-omarchy-nostr-sync: files are in place; enable $plugin_id from the Omarchy bar settings." >&2
 fi
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ufw 2>/dev/null; then
+  if [[ -r /etc/ufw/user.rules ]] && ! grep -q -- "--dport 7777" /etc/ufw/user.rules; then
+    echo "npack-omarchy-nostr-sync: ufw is active and port 7777/tcp is not open." >&2
+    echo "To allow other desktops on your LAN to connect to this host's relay, run:" >&2
+    echo "  sudo ufw allow 7777/tcp" >&2
+  fi
+fi
 echo "Activated $plugin_id."

@@ -60,6 +60,12 @@ The plugin is both a bar widget and a service, so the daemon runs whenever the p
 
 If port `7777` is taken, set another port under Relay → Host.
 
+Omarchy enables `ufw` by default, which drops incoming LAN connections on port `7777/tcp` and causes joining desktops to time out. Open the relay port on any desktop that may host:
+
+```bash
+sudo ufw allow 7777/tcp
+```
+
 ## Joining desktop
 
 **If both desktops already use the same signer** (the same npub and nsec), there is nothing to paste. Turn on **Auto-connect** under Relay on the new desktop and leave it in **Auto** mode. It discovers the existing relay, recognises that it advertises its own sync identity, and joins. No relay address, no invite, no approval step.

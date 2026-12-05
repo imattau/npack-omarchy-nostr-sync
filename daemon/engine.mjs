@@ -84,6 +84,8 @@ export class SyncEngine {
     // hands the engine the resolved remote URL (empty while hosting).
     this.autoRemoteUrl = "";
     this.autoHosting = false;
+    this.connecting = false;
+    this.connectGeneration = 0;
   }
 
   space() {
@@ -161,6 +163,8 @@ export class SyncEngine {
   stop() {
     this.running = false;
     this.connected = false;
+    this.connecting = false;
+    this.connectGeneration += 1;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.lookTimer) clearInterval(this.lookTimer);
@@ -191,19 +195,22 @@ export class SyncEngine {
   }
 
   connect() {
-    if (!this.running || this.ws) return;
+    if (!this.running || this.ws || this.connecting) return;
     const url = this.relayUrl();
     if (!url) {
       this.scheduleReconnect(5000);
       return;
     }
     this.setError("");
+    this.connecting = true;
+    const generation = ++this.connectGeneration;
     connectWebSocket(url)
       .then((ws) => {
-        if (!this.running) {
+        if (generation !== this.connectGeneration || !this.running) {
           ws.close(1000, "not running");
           return;
         }
+        this.connecting = false;
         this.ws = ws;
         this.connected = true;
         this.lastError = "";
@@ -227,6 +234,8 @@ export class SyncEngine {
         this.changed();
       })
       .catch((error) => {
+        if (generation !== this.connectGeneration) return;
+        this.connecting = false;
         this.connected = false;
         this.lastError = String(error && error.message ? error.message : error).slice(0, 300);
         if (this.running) this.scheduleReconnect();

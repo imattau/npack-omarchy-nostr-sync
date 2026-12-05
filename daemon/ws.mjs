@@ -310,7 +310,11 @@ export function connectWebSocket(url, { timeoutMs = 8000 } = {}) {
     const connection = new WebSocketConnection(socket, { masked: true, deferData: true });
     const timer = setTimeout(() => {
       socket.destroy();
-      reject(new Error("relay connection timed out"));
+      const isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1";
+      const message = isLocal
+        ? `relay connection timed out (${host}:${port})`
+        : `relay connection timed out (${host}:${port} — allow ${port}/tcp in host firewall, e.g. sudo ufw allow ${port}/tcp)`;
+      cleanup(new Error(message));
     }, timeoutMs);
 
     let handshake = Buffer.alloc(0);
@@ -345,7 +349,10 @@ export function connectWebSocket(url, { timeoutMs = 8000 } = {}) {
       if (rest.length > 0) connection.onData(rest);
     }
 
-    function cleanup(error) {
+    let settled = false;
+    function finish(error) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       socket.off("data", onInitialData);
       socket.off("error", onInitialError);
@@ -353,9 +360,12 @@ export function connectWebSocket(url, { timeoutMs = 8000 } = {}) {
       if (error) reject(error);
     }
 
+    function cleanup(error) {
+      finish(error);
+    }
+
     function onInitialError(error) {
-      cleanup(error);
-      reject(error);
+      finish(error);
     }
 
     function onConnect() {
