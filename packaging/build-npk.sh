@@ -61,7 +61,7 @@ jq -n \
     runtime_requires:[],provides:[],
     post_install:[{action:"run-script",path:"share/npack-omarchy-nostr-sync/post-install.sh"}],
     app:{summary:"Encrypted sync between Omarchy desktops over a private LAN Nostr relay",
-      description:"An Omarchy bar widget and service that links desktops over a private Nostr relay on the local network. One desktop hosts the relay; others find it with mDNS. Desktops that already hold the same sync identity join automatically when Auto-connect is enabled. Syncs an encrypted identity vault, theme/font/wallpaper, agent identities, and a generic namespaced key/value store. All documents are NIP-44 encrypted end to end. Install with npack --user and allow post-install-script to add and enable the widget automatically. A system install or a pre-existing unmanaged copy needs npack-omarchy-nostr-sync-activate.",
+      description:"An Omarchy bar widget and service that links desktops over a private Nostr relay on the local network. One desktop hosts the relay; others find it with mDNS. Desktops that already hold the same sync identity join automatically when Auto-connect is enabled. Syncs an encrypted identity vault, theme/font/wallpaper, agent identities, and a generic namespaced key/value store. All documents are NIP-44 encrypted end to end. Requires npack 0.13.0 or newer. Install with npack --user and allow post-install-script to add and enable the widget automatically. A system install or a pre-existing unmanaged copy needs npack-omarchy-nostr-sync-activate.",
       homepage:"https://github.com/imattau/npack-omarchy-nostr-sync",license:"MIT",
       categories:["Omarchy-Plugins","Network","Security"],
       icon:"share/icons/hicolor/scalable/apps/npack-omarchy-nostr-sync.svg",

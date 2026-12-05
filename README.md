@@ -23,7 +23,7 @@ No npm packages are used at runtime: the daemon implements secp256k1/BIP-340, NI
 
 ### From npack
 
-Install into the user prefix and grant the signed post-install hook, which adds and enables the plugin automatically:
+Install into the user prefix and grant the signed post-install hook, which adds and enables the plugin automatically (requires npack 0.13.0 or newer):
 
 ```sh
 npack install --user \
