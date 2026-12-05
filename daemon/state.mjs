@@ -107,14 +107,17 @@ export function defaultConfig() {
       identities: true,
       look: true,
       agents: true,
+      aiConfigs: true,
       store: true,
       blossom: true,
       applyLook: true,
       applyAgents: true,
+      applyAiConfigs: true,
       autoApplyBarLayout: false,
     },
     look: { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null },
     agents: { lastAppliedAt: 0, lastRewireAt: 0 },
+    aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
     store: {},
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -146,12 +149,13 @@ export function migrateConfig(input) {
   config.relay.port = sanitizeRelayPort(config.relay.port);
   if (!["auto", "host", "join", "off"].includes(config.relay.mode)) config.relay.mode = "auto";
   config.sync = {
-    identities: true, look: true, agents: true, store: true, blossom: true,
-    applyLook: true, applyAgents: true, autoApplyBarLayout: false,
+    identities: true, look: true, agents: true, aiConfigs: true, store: true, blossom: true,
+    applyLook: true, applyAgents: true, applyAiConfigs: true, autoApplyBarLayout: false,
     ...(config.sync || {}),
   };
   config.look = { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null, ...(config.look || {}) };
   config.agents = { lastAppliedAt: 0, lastRewireAt: 0, ...(config.agents || {}) };
+  config.aiConfigs = { lastAppliedAt: 0, configs: {}, skills: {}, ...(config.aiConfigs || {}) };
   config.store = config.store && typeof config.store === "object" ? config.store : {};
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])

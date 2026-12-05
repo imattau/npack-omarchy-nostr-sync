@@ -135,5 +135,9 @@
   "sharing.blossom": "Blossom blob server",
   "sharing.blossomDescription": "Encrypted media and wallpaper cache on the relay port (NIP-98 auth).",
   "sharing.blossomStats": "%1 blobs · %2",
-  "sharing.blossomClear": "Clear cache"
+  "sharing.blossomClear": "Clear cache",
+  "sharing.aiConfigs": "AI agent configs & skills",
+  "sharing.aiConfigsDescription": "AGENTS.md, Claude/Gemini user settings, and custom non-symlinked skills.",
+  "sharing.aiConfigsCounts": "%1 configs · %2 skills",
+  "sharing.applyAiConfigs": "Apply on this desktop"
 }

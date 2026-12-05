@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
@@ -276,16 +277,19 @@ Item {
     onTriggered: root.confirmDelete = ""
   }
 
+  onActiveTabChanged: flick.contentY = 0
+  onViewChanged: flick.contentY = 0
+
   PopupCard {
     id: popup
     anchorItem: root.anchorItem
     bar: root.bar
     owner: root
     open: root.open
-    contentWidth: popup.fittedContentWidth(Style.space(400))
+    contentWidth: popup.fittedContentWidth(Style.space(460))
     contentHeight: popup.fittedContentHeight(
       body.implicitHeight + (root.view === "main" ? footerRow.implicitHeight + root.gap + Style.space(6) : 0),
-      Style.space(640))
+      Style.space(760))
 
     Flickable {
       id: flick
@@ -293,8 +297,21 @@ Item {
       height: Math.max(0, parent.height - (root.view === "main" ? footerRow.implicitHeight + root.gap + Style.space(6) : 0))
       contentWidth: width
       contentHeight: body.implicitHeight
+      flickableDirection: Flickable.VerticalFlick
       clip: true
       boundsBehavior: Flickable.StopAtBounds
+      Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+
+      WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: (event) => {
+          var maxY = Math.max(0, flick.contentHeight - flick.height)
+          if (maxY <= 0) return
+          var delta = event.pixelDelta.y !== 0 ? event.pixelDelta.y : (event.angleDelta.y * 0.5)
+          flick.contentY = Math.max(0, Math.min(maxY, flick.contentY - delta))
+          event.accepted = true
+        }
+      }
 
       Column {
         id: body
@@ -941,6 +958,62 @@ Item {
               titleSize: Style.font.bodySmall
               descriptionSize: Style.font.caption
               onClicked: root.request("sync.set", { key: "agents", value: !(root.sync.agents === true) })
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              Toggle {
+                width: parent.width
+                label: strings.t("sharing.aiConfigs")
+                description: strings.t("sharing.aiConfigsDescription")
+                checked: root.sync.aiConfigs === true
+                foreground: root.fg
+                accent: root.accent
+                titleSize: Style.font.bodySmall
+                descriptionSize: Style.font.caption
+                onClicked: root.request("sync.set", { key: "aiConfigs", value: !(root.sync.aiConfigs === true) })
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+                visible: root.sync.aiConfigs === true
+
+                Rectangle {
+                  width: aiCountsLabel.implicitWidth + Style.space(12)
+                  height: aiCountsLabel.implicitHeight + Style.space(4)
+                  radius: Style.cornerRadius
+                  color: root.surface
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  PlainText {
+                    id: aiCountsLabel
+                    anchors.centerIn: parent
+                    text: strings.t("sharing.aiConfigsCounts")
+                      .arg(Commons.I18n.formatNumber(root.sync.aiConfigCount || 0))
+                      .arg(Commons.I18n.formatNumber(root.sync.aiSkillCount || 0))
+                    color: root.faint
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Button {
+                  text: strings.t("sharing.applyAiConfigs")
+                  iconText: root.sync.applyAiConfigs === true ? "󰄬" : "󰄱"
+                  foreground: root.sync.applyAiConfigs === true ? root.accent : root.fg
+                  bordered: true
+                  fontSize: Style.font.caption
+                  iconSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(3)
+                  onClicked: root.request("sync.set", { key: "applyAiConfigs", value: !(root.sync.applyAiConfigs === true) })
+                }
+              }
             }
 
             PanelSeparator { foreground: root.fg }

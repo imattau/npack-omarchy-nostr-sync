@@ -36,6 +36,7 @@ import {
 import { findIdentity, defaultIdentity, publicIdentity, newIdentity, writeJson } from "./state.mjs";
 import { captureLook, applyLook, currentThemeSlug, currentFont, currentWallpaper } from "./look.mjs";
 import { normalizeAgent, agentFingerprint, readAgentSettings, mergeAgents, rewireAgentMcp } from "./agents.mjs";
+import { readPortableAiConfigs, applyPortableAiConfig, readCustomSkills, applySkillBundle } from "./ai-configs.mjs";
 
 const EVENT_KIND = 30078;
 const TAG_PREFIX = "omarchy-sync:1";
@@ -78,6 +79,7 @@ export class SyncEngine {
     this.pingTimer = null;
     this.lookTimer = null;
     this.agentTimer = null;
+    this.aiConfigTimer = null;
     this.presenceTimer = null;
     this.lookStarted = false;
     this.peers = new Map();
@@ -85,6 +87,8 @@ export class SyncEngine {
     this.remote = new Map();
     this.pendingAgentDocs = new Map();
     this.agentDocsCache = new Map();
+    this.aiConfigDocsCache = new Map();
+    this.aiConfigApplying = false;
     this.agentApplyTimer = null;
     this.agentAppliedAt = 0;
 
@@ -168,6 +172,12 @@ export class SyncEngine {
     this.agentTimer = setInterval(() => this.pollAgents(), 25000);
     this.agentTimer.unref?.();
 
+    setTimeout(() => {
+      if (this.running) this.pollAiConfigs();
+    }, 12000);
+    this.aiConfigTimer = setInterval(() => this.pollAiConfigs(), 25000);
+    this.aiConfigTimer.unref?.();
+
     this.presenceTimer = setInterval(() => this.publishPresence(), 30000);
     this.presenceTimer.unref?.();
     setTimeout(() => {
@@ -184,11 +194,13 @@ export class SyncEngine {
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.lookTimer) clearInterval(this.lookTimer);
     if (this.agentTimer) clearInterval(this.agentTimer);
+    if (this.aiConfigTimer) clearInterval(this.aiConfigTimer);
     if (this.presenceTimer) clearInterval(this.presenceTimer);
     if (this.agentApplyTimer) clearTimeout(this.agentApplyTimer);
     this.reconnectTimer = null;
     this.lookTimer = null;
     this.agentTimer = null;
+    this.aiConfigTimer = null;
     this.presenceTimer = null;
     this.peers.clear();
     if (this.ws) {
@@ -468,6 +480,48 @@ export class SyncEngine {
         this.agentApplyTimer = setTimeout(() => this.flushAgentDocs(), 900);
         this.agentApplyTimer.unref?.();
       }
+    } else if (docId.startsWith("ai-config:")) {
+      if (payload && typeof payload === "object" && payload.id && typeof payload.content === "string") {
+        const prev = this.config.aiConfigs.configs[payload.id];
+        if (!prev || updatedAt > (prev.updatedAt || 0) || prev.digest !== payload.digest) {
+          this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+          if (this.config.sync.applyAiConfigs) {
+            this.aiConfigApplying = true;
+            applyPortableAiConfig(payload)
+              .then((res) => {
+                if (res.ok) {
+                  this.config.aiConfigs.configs[payload.id] = { digest: payload.digest, updatedAt };
+                  this.config.aiConfigs.lastAppliedAt = Date.now();
+                  this.persist();
+                } else if (res.error) {
+                  this.setError(res.error);
+                }
+              })
+              .catch((error) => this.setError(String(error.message || error).slice(0, 200)))
+              .finally(() => {
+                this.aiConfigApplying = false;
+                this.changed();
+              });
+          }
+        }
+      }
+    } else if (docId.startsWith("ai-skill:")) {
+      if (payload && typeof payload === "object" && payload.scope && payload.name) {
+        const skillId = `${payload.scope}:${payload.name}`;
+        const prev = this.config.aiConfigs.skills[skillId];
+        if (!prev || (prev.digest !== payload.digest && updatedAt >= (prev.updatedAt || 0))) {
+          this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+          if (this.config.sync.applyAiConfigs) {
+            this.aiConfigApplying = true;
+            this.applyRemoteSkill(payload, updatedAt)
+              .catch((error) => this.setError(`ai-skill ${skillId}: ${String(error.message || error).slice(0, 200)}`))
+              .finally(() => {
+                this.aiConfigApplying = false;
+                this.changed();
+              });
+          }
+        }
+      }
     } else if (docId.startsWith("store:")) {
       const key = docId.slice("store:".length);
       if (payload && payload.deleted === true) {
@@ -580,6 +634,9 @@ export class SyncEngine {
     }
     if (this.config.sync.agents) {
       for (const [docId, entry] of this.agentDocsCache) docs.set(docId, entry);
+    }
+    if (this.config.sync.aiConfigs) {
+      for (const [docId, entry] of this.aiConfigDocsCache) docs.set(docId, entry);
     }
     return docs;
   }
@@ -755,6 +812,7 @@ export class SyncEngine {
     this.persist();
     if (key === "look" && value) this.pollLook();
     if (key === "agents" && value) this.pollAgents();
+    if (key === "aiConfigs" && value) this.pollAiConfigs();
     if (key === "blossom" && value && this.config.sync.look) this.pollLook();
     this.changed();
     return { ok: true };
@@ -945,6 +1003,132 @@ export class SyncEngine {
     if (changed) this.persist();
   }
 
+  async applyRemoteSkill(payload, updatedAt) {
+    let gzipped = null;
+    if (typeof payload.inlineGzipBase64 === "string" && payload.inlineGzipBase64) {
+      gzipped = Buffer.from(payload.inlineGzipBase64, "base64");
+    } else if (payload.blob && /^[0-9a-f]{64}$/.test(payload.blob.sha256 || "") && this.config.sync.blossom) {
+      let ciphertext = this.blossom ? await this.blossom.getBuffer(payload.blob.sha256) : null;
+      if (!ciphertext) {
+        const space = this.space();
+        const baseUrl = this.blossomBaseUrl();
+        if (!baseUrl || !space || !space.nsec) return;
+        ciphertext = await downloadBlob({ baseUrl, sha256: payload.blob.sha256, secret: space.nsec });
+        if (this.blossom) {
+          await this.blossom.putBuffer(ciphertext, {
+            type: "application/octet-stream",
+            pubkey: space.pubkey,
+          });
+        }
+      }
+      gzipped = decryptBlob(ciphertext, {
+        keyHex: payload.blob.key,
+        ivHex: payload.blob.iv,
+        tagHex: payload.blob.tag,
+      });
+    }
+    if (!gzipped) return;
+    const res = await applySkillBundle(payload.scope, payload.name, gzipped, payload.digest || "");
+    if (!res.ok) {
+      if (res.error) this.setError(res.error);
+      return;
+    }
+    const skillId = `${payload.scope}:${payload.name}`;
+    this.config.aiConfigs.skills[skillId] = { digest: payload.digest || "", updatedAt };
+    this.config.aiConfigs.lastAppliedAt = Date.now();
+    this.persist();
+  }
+
+  async pollAiConfigs() {
+    if (!this.running || !this.config.sync.aiConfigs || this.aiConfigApplying) return;
+    let changed = false;
+    try {
+      const configs = await readPortableAiConfigs();
+      this.config.aiConfigs.configs = this.config.aiConfigs.configs || {};
+      for (const cfg of configs) {
+        const docId = `ai-config:${safePart(cfg.id)}`;
+        const prev = this.config.aiConfigs.configs[cfg.id];
+        if (prev && prev.digest === cfg.digest) continue;
+        const updatedAt = Date.now();
+        this.config.aiConfigs.configs[cfg.id] = { digest: cfg.digest, updatedAt };
+        const payload = {
+          id: cfg.id,
+          format: cfg.format,
+          content: cfg.content,
+          digest: cfg.digest,
+          updatedAt,
+        };
+        this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+        this.publishNow(docId, payload, updatedAt);
+        changed = true;
+      }
+
+      const skills = await readCustomSkills();
+      this.config.aiConfigs.skills = this.config.aiConfigs.skills || {};
+      for (const skill of skills) {
+        const docId = `ai-skill:${safePart(skill.scope)}:${safePart(skill.name)}`;
+        const prev = this.config.aiConfigs.skills[skill.id];
+        if (prev && prev.digest === skill.digest) continue;
+
+        let payload = null;
+        if (this.config.sync.blossom && this.blossom) {
+          const enc = encryptBlob(skill.gzipped);
+          await this.blossom.putBuffer(enc.ciphertext, {
+            type: "application/octet-stream",
+            pubkey: this.config.defaultIdentity,
+          });
+          const space = this.space();
+          const baseUrl = this.blossomBaseUrl();
+          const isRemoteHost = !this.autoHosting && this.config.relay.mode !== "host" && baseUrl;
+          if (isRemoteHost && space && space.nsec) {
+            await uploadBlob({
+              baseUrl,
+              buffer: enc.ciphertext,
+              mime: "application/octet-stream",
+              secret: space.nsec,
+            }).catch((error) => this.log(`blossom skill upload skipped: ${error.message}`));
+          }
+          payload = {
+            scope: skill.scope,
+            name: skill.name,
+            digest: skill.digest,
+            fileCount: skill.fileCount,
+            size: skill.size,
+            blob: {
+              sha256: enc.ciphertextSha256,
+              key: enc.keyHex,
+              iv: enc.ivHex,
+              tag: enc.tagHex,
+            },
+          };
+        } else if (skill.canInline) {
+          payload = {
+            scope: skill.scope,
+            name: skill.name,
+            digest: skill.digest,
+            fileCount: skill.fileCount,
+            size: skill.size,
+            inlineGzipBase64: skill.gzipped.toString("base64"),
+          };
+        } else {
+          this.log(`ai-skill ${skill.id} skipped (exceeds inline limit and Blossom is disabled)`);
+          continue;
+        }
+
+        const updatedAt = Date.now();
+        payload.updatedAt = updatedAt;
+        this.config.aiConfigs.skills[skill.id] = { digest: skill.digest, updatedAt };
+        this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+        this.publishNow(docId, payload, updatedAt);
+        changed = true;
+      }
+
+      if (changed) this.persist();
+    } catch (error) {
+      this.setError(`ai configs: ${String(error.message || error).slice(0, 200)}`);
+    }
+  }
+
   setStore(namespace, key, value) {
     const ns = safePart(namespace || "default");
     const name = safePart(key);
@@ -1087,11 +1271,15 @@ export class SyncEngine {
         identities: this.config.identities.length,
         look: this.config.sync.look,
         agents: this.config.sync.agents,
+        aiConfigs: this.config.sync.aiConfigs,
         store: this.config.sync.store,
         blossom: this.config.sync.blossom,
         applyLook: this.config.sync.applyLook,
         applyAgents: this.config.sync.applyAgents,
+        applyAiConfigs: this.config.sync.applyAiConfigs,
         storeKeys: Object.keys(this.config.store).length,
+        aiConfigCount: Object.keys(this.config.aiConfigs?.configs || {}).length,
+        aiSkillCount: Object.keys(this.config.aiConfigs?.skills || {}).length,
         hasPendingBarLayout: !!this.pendingBarLayout,
         remoteDocs: this.remote.size,
       },
@@ -1145,6 +1333,7 @@ function categoryFor(docId) {
   if (docId.startsWith("identity:")) return "identities";
   if (docId === "look") return "look";
   if (docId.startsWith("agent:")) return "agents";
+  if (docId.startsWith("ai-config:") || docId.startsWith("ai-skill:")) return "aiConfigs";
   if (docId.startsWith("store:")) return "store";
   if (docId.startsWith("presence:")) return "presence";
   return "identities";

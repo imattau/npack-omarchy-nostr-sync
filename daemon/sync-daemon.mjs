@@ -341,6 +341,7 @@ async function handleCommand(command) {
           engine.remote.clear();
           engine.subscribe();
           engine.pollAgents();
+          engine.pollAiConfigs();
           engine.pollLook();
         }
         return { id, ok: true };
