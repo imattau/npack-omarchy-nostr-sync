@@ -17,6 +17,7 @@ import {
   getPublicKey,
   verifyEvent,
   encodeNpub,
+  encodeNsec,
 } from "./nostr.mjs";
 import { findIdentity, defaultIdentity, publicIdentity, newIdentity, writeJson } from "./state.mjs";
 import { captureLook, applyLook, currentThemeSlug, currentFont, currentWallpaper } from "./look.mjs";
@@ -822,7 +823,7 @@ export class SyncEngine {
     }
     return {
       ok: true,
-      nsec: space.nsec,
+      nsec: encodeNsec(space.nsec),
       npub: encodeNpub(space.pubkey),
       pubkey: space.pubkey,
       label: space.label,

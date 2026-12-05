@@ -80,6 +80,7 @@ BarWidget {
 
   function close() { root.popupOpen = false }
   function openPanel() {
+    if (popupLoader.item) popupLoader.item.back()
     root.popupOpen = true
     root.command("status")
   }
@@ -105,7 +106,7 @@ BarWidget {
       : root.hasError
         ? strings.t("tooltip.error")
         : root.synced
-          ? strings.t("tooltip.synced").arg(Commons.I18n.formatNumber(root.identityCount))
+          ? strings.tn("tooltip.synced", root.identityCount).arg(Commons.I18n.formatNumber(root.identityCount))
           : strings.t("tooltip.offline")
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) root.syncNow()
@@ -214,17 +215,29 @@ BarWidget {
     function syncNow(): void { root.syncNow() }
     function invite(): void {
       root.openPanel()
-      if (!popupLoader.item) return
-      popupLoader.item.panelMode = "invite"
-      popupLoader.item.request("invite")
+      if (popupLoader.item) popupLoader.item.openView("invite")
+    }
+    function addIdentity(): void {
+      root.openPanel()
+      if (popupLoader.item) popupLoader.item.openView("add")
     }
     function importIdentity(): void {
-      root.openPanel()
-      if (popupLoader.item) popupLoader.item.panelMode = "import"
+      root.addIdentity()
     }
     function join(): void {
       root.openPanel()
-      if (popupLoader.item) popupLoader.item.panelMode = "join"
+      if (popupLoader.item) popupLoader.item.openView("join")
+    }
+    function rename(): void {
+      root.openPanel()
+      if (!popupLoader.item) return
+      var list = root.status && root.status.identities ? root.status.identities : []
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].isDefault === true) {
+          popupLoader.item.openRename(list[i])
+          return
+        }
+      }
     }
     function status(): void { console.log(JSON.stringify(root.status)) }
   }

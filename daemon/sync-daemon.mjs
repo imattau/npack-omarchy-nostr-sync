@@ -12,7 +12,7 @@ import { dirname } from "node:path";
 import { networkInterfaces, hostname } from "node:os";
 
 import { loadConfig, writeJson, paths as dataPaths, socketPath, normalizeDeviceName, findIdentity, publicIdentity } from "./state.mjs";
-import { decodeNsec, encodeNpub, getPublicKey } from "./nostr.mjs";
+import { decodeNsec, encodeNsec, encodeNpub, getPublicKey } from "./nostr.mjs";
 import { Relay } from "./relay.mjs";
 import { createWebSocketServer } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
@@ -297,7 +297,7 @@ async function handleCommand(command) {
       case "identity.reveal": {
         const identity = findIdentity(config, String(command.pubkey || ""));
         if (!identity) return { id, ok: false, error: "Unknown identity." };
-        return { id, ok: true, data: { nsec: identity.nsec, npub: encodeNpub(identity.pubkey), label: identity.label } };
+        return { id, ok: true, data: { nsec: encodeNsec(identity.nsec), npub: encodeNpub(identity.pubkey), label: identity.label } };
       }
       case "relay.set": {
         const result = engine.setRelay({

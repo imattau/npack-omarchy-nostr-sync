@@ -21,17 +21,6 @@ No npm packages are used at runtime: the daemon implements secp256k1/BIP-340, NI
 
 ## Install
 
-### From npack
-
-```sh
-npack install npub1g3vdg46zq7xpkmtdnta7l8u9684zd2p4e9wrp3xd7wv4xk7vq03svh653x/npack-omarchy-nostr-sync
-npack-omarchy-nostr-sync-activate
-```
-
-The activation script stages the plugin under `~/.config/omarchy/plugins/`, validates it, and enables it in the right bar section.
-
-### From the plugin folder
-
 ```sh
 omarchy plugin enable lostcause.nostr-sync
 omarchy bar put lostcause.nostr-sync --section right
@@ -72,7 +61,7 @@ omarchy-nostr-sync relay autoconnect on
 
 ## Panel
 
-Left-click the bar icon opens the panel; right-click runs a sync now. The panel shows connection state, relay mode, discovered relays, the identity vault, the invite, and per-category sync toggles. Dynamic text is rendered as plain text, so labels and errors from another desktop cannot inject markup.
+Left-click the bar icon opens the panel; right-click runs a sync now. The panel is split into three cards — **Relay**, **Sharing**, and **Identity vault** — plus a fixed footer with the last-sync time and **Sync now**. Relay role buttons, auto-connect, and the three sharing switches are grouped by purpose; **Invite**, **Join**, **Add identity**, and **Rename** each open a dedicated view with a back button, so typing and pairing never mix with the status read-out. Dynamic text is rendered as plain text, so labels and errors from another desktop cannot inject markup.
 
 ## CLI
 
@@ -138,26 +127,3 @@ omarchy agent look plugin ..
 The tests pin the cryptography against published vectors (BIP-340 and NIP-44 v2), exercise the relay, and run two engines that exchange an encrypted store document and an unrelated engine that cannot read it.
 
 `OMARCHY_SYNC_DRY_RUN=1` makes look/agent application a no-op, for tests. `OMARCHY_SYNC_SOCKET` overrides the control socket path.
-
-## Publishing
-
-Packages are published under `npub1g3vdg46zq7xpkmtdnta7l8u9684zd2p4e9wrp3xd7wv4xk7vq03svh653x`, the same publisher as Nostr Navigator and the other npack Omarchy plugins.
-
-The release workflow builds and verifies the package, creates a GitHub release, and publishes the signed npack release event. It needs the publisher key in the repository's `release` environment:
-
-```sh
-gh secret set NOSTR_SECRET_KEY --env release -R imattau/npack-omarchy-nostr-sync
-```
-
-Then tag the version in `manifest.json`:
-
-```sh
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-To publish without GitHub, after building:
-
-```sh
-NOSTR_SECRET_KEY=... packaging/publish-local.sh 0.2.0
-```
