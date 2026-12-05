@@ -21,6 +21,30 @@ No npm packages are used at runtime: the daemon implements secp256k1/BIP-340, NI
 
 ## Install
 
+### From npack
+
+Install into the user prefix and grant the signed post-install hook, which adds and enables the plugin automatically:
+
+```sh
+npack install --user \
+  --allow-capability post-install-script \
+  npub1g3vdg46zq7xpkmtdnta7l8u9684zd2p4e9wrp3xd7wv4xk7vq03svh653x/npack-omarchy-nostr-sync
+```
+
+The hook copies the plugin to `~/.config/omarchy/plugins/`, validates it, and enables it in the right bar section. If a copy already exists and was not installed by npack, the hook leaves it alone and prints the manual command. A system install does not run the hook; use the activation command:
+
+```sh
+npack-omarchy-nostr-sync-activate
+```
+
+Update with the same capability:
+
+```sh
+npack update --user --allow-capability post-install-script npack-omarchy-nostr-sync
+```
+
+### From the plugin folder
+
 ```sh
 omarchy plugin enable lostcause.nostr-sync
 omarchy bar put lostcause.nostr-sync --section right

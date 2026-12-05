@@ -19,10 +19,10 @@ if [[ ! -d "$source_dir" ]]; then
   exit 1
 fi
 if [[ -e "$target" || -L "$target" ]]; then
-  if [[ "${1:-}" == "--force" ]]; then
+  if [[ -f "$target/.npack-managed" || "${1:-}" == "--force" ]]; then
     rm -rf -- "$target"
   else
-    echo "$target already exists; remove or rename it (or pass --force) before activating this npack copy" >&2
+    echo "$target already exists and is not npack-managed; remove or rename it (or pass --force) before activating this npack copy" >&2
     exit 1
   fi
 fi
@@ -32,6 +32,7 @@ stage=$(mktemp -d "$plugins_dir/.npack-activate.XXXXXX")
 cleanup() { rm -rf -- "$stage"; }
 trap cleanup EXIT
 cp -a "$source_dir/." "$stage/"
+: > "$stage/.npack-managed"
 chmod +x "$stage/daemon/run.sh" "$stage/bin/omarchy-nostr-sync" "$stage/bin/omarchy-nostr-sync.mjs" 2>/dev/null || true
 omarchy plugin validate "$stage"
 mv -- "$stage" "$target"
