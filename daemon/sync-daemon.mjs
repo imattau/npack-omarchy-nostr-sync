@@ -14,6 +14,7 @@ import { networkInterfaces, hostname } from "node:os";
 import { loadConfig, writeJson, paths as dataPaths, socketPath, normalizeDeviceName, findIdentity, publicIdentity } from "./state.mjs";
 import { decodeNsec, encodeNsec, encodeNpub, getPublicKey } from "./nostr.mjs";
 import { Relay } from "./relay.mjs";
+import { BlossomStore, deriveBlossomUrl } from "./blossom.mjs";
 import { createWebSocketServer } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
 import { SyncEngine } from "./engine.mjs";
@@ -28,6 +29,7 @@ let config = null;
 let engine = null;
 let discovery = null;
 let relay = null;
+let blossom = null;
 let relayHandle = null;
 let control = null;
 let shuttingDown = false;
@@ -107,6 +109,14 @@ function statusSnapshot() {
     snapshot.relay.clients = 0;
   }
   snapshot.relay.error = relayError || snapshot.relay.error;
+  const blossomStats = blossom ? blossom.stats() : { enabled: config.sync.blossom === true, count: 0, bytes: 0, maxBytes: 0 };
+  snapshot.blossom = {
+    ...blossomStats,
+    serving: !!(relayHandle && blossom && blossom.enabled),
+    url: relayHandle && blossom && blossom.enabled
+      ? `http://${lanAddress()}:${config.relay.port}`
+      : (blossomStats.enabled ? deriveBlossomUrl(snapshot.relay.url) : ""),
+  };
   return snapshot;
 }
 
@@ -157,6 +167,7 @@ async function startRelay() {
       port: config.relay.port,
       host: "0.0.0.0",
       onConnection: (connection) => relay.attach(connection),
+      onRequest: (request, response) => blossom.handleRequest(request, response),
     });
     relayStartedAt = Date.now();
     log(`relay listening on 0.0.0.0:${relayHandle.port}`);
@@ -391,6 +402,13 @@ async function handleCommand(command) {
         refreshServiceAdvertisement();
         return { id, ok: true };
       }
+      case "blossom.status":
+        return { id, ok: true, data: statusSnapshot().blossom };
+      case "blossom.clear": {
+        if (blossom) await blossom.clear();
+        broadcastStatus();
+        return { id, ok: true, data: statusSnapshot().blossom };
+      }
       case "shutdown":
         setTimeout(shutdown, 10);
         return { id, ok: true };
@@ -527,6 +545,17 @@ async function main() {
   });
   await relay.load();
 
+  blossom = new BlossomStore({
+    dir: paths.blossom,
+    enabled: config.sync.blossom === true,
+    allowedPubkeys: () => new Set([
+      config.defaultIdentity,
+      ...config.identities.map((identity) => identity.pubkey),
+    ].filter(Boolean)),
+    log,
+  });
+  await blossom.load();
+
   discovery = new Discovery({
     log,
     onChange: () => {
@@ -544,6 +573,7 @@ async function main() {
     log,
     changed: broadcastStatus,
     discovery,
+    blossom,
   });
 
   await startControl();

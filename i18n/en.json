@@ -131,5 +131,9 @@
     "one": "%1 h ago",
     "other": "%1 h ago"
   },
-  "connections.hint": "Start Nostr Sync on another desktop with this identity to see it here."
+  "connections.hint": "Start Nostr Sync on another desktop with this identity to see it here.",
+  "sharing.blossom": "Blossom blob server",
+  "sharing.blossomDescription": "Encrypted media and wallpaper cache on the relay port (NIP-98 auth).",
+  "sharing.blossomStats": "%1 blobs · %2",
+  "sharing.blossomClear": "Clear cache"
 }

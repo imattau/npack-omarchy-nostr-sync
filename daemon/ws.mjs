@@ -245,8 +245,19 @@ export class WebSocketConnection extends EventEmitter {
   }
 }
 
-export function createWebSocketServer({ port, host = "0.0.0.0", onConnection }) {
+export function createWebSocketServer({ port, host = "0.0.0.0", onConnection, onRequest = null }) {
   const server = http.createServer((request, response) => {
+    if (typeof onRequest === "function") {
+      Promise.resolve(onRequest(request, response)).catch((error) => {
+        if (!response.headersSent) {
+          response.writeHead(500, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ error: String(error && error.message ? error.message : error) }));
+        } else {
+          response.destroy();
+        }
+      });
+      return;
+    }
     response.writeHead(426, { "Content-Type": "text/plain", Upgrade: "websocket" });
     response.end("This endpoint speaks the Nostr WebSocket protocol.\n");
   });

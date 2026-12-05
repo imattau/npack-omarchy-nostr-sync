@@ -26,6 +26,7 @@ Item {
 
   readonly property var relay: status && status.relay ? status.relay : ({})
   readonly property var sync: status && status.sync ? status.sync : ({})
+  readonly property var blossom: status && status.blossom ? status.blossom : ({})
   readonly property var identities: status && status.identities ? status.identities : []
   readonly property var discovered: relay && relay.discovered ? relay.discovered : []
   readonly property var peerList: status && status.peers && status.peers.list ? status.peers.list : []
@@ -121,6 +122,13 @@ Item {
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   function close() { root.closed() }
+
+  function formatBytes(bytes) {
+    var n = Number(bytes) || 0
+    if (n < 1024) return n + " B"
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB"
+    return (n / (1024 * 1024)).toFixed(1) + " MB"
+  }
 
   function request(name, extra) {
     var payload = { cmd: String(name) }
@@ -966,6 +974,58 @@ Item {
                   color: root.faint
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
+                }
+              }
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              Toggle {
+                width: parent.width
+                label: strings.t("sharing.blossom")
+                description: strings.t("sharing.blossomDescription")
+                checked: root.sync.blossom === true
+                foreground: root.fg
+                accent: root.accent
+                titleSize: Style.font.bodySmall
+                descriptionSize: Style.font.caption
+                onClicked: root.request("sync.set", { key: "blossom", value: !(root.sync.blossom === true) })
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.space(6)
+                visible: root.sync.blossom === true
+
+                Rectangle {
+                  width: blossomStatsLabel.implicitWidth + Style.space(12)
+                  height: blossomStatsLabel.implicitHeight + Style.space(4)
+                  radius: Style.cornerRadius
+                  color: root.surface
+
+                  PlainText {
+                    id: blossomStatsLabel
+                    anchors.centerIn: parent
+                    text: strings.t("sharing.blossomStats")
+                      .arg(Commons.I18n.formatNumber(root.blossom.count || 0))
+                      .arg(root.formatBytes(root.blossom.bytes || 0))
+                    color: root.faint
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Button {
+                  visible: (root.blossom.count || 0) > 0
+                  text: strings.t("sharing.blossomClear")
+                  fontSize: Style.font.caption
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(3)
+                  onClicked: root.request("blossom.clear")
                 }
               }
             }

@@ -32,6 +32,8 @@ export function paths() {
     config: join(configDir(), "config.json"),
     store: join(configDir(), "store.json"),
     relayEvents: join(stateDir(), "relay-events.json"),
+    blossom: join(stateDir(), "blossom"),
+    wallpapers: join(stateDir(), "wallpapers"),
     log: join(stateDir(), "daemon.log"),
   };
 }
@@ -106,6 +108,7 @@ export function defaultConfig() {
       look: true,
       agents: true,
       store: true,
+      blossom: true,
       applyLook: true,
       applyAgents: true,
       autoApplyBarLayout: false,
@@ -143,7 +146,7 @@ export function migrateConfig(input) {
   config.relay.port = sanitizeRelayPort(config.relay.port);
   if (!["auto", "host", "join", "off"].includes(config.relay.mode)) config.relay.mode = "auto";
   config.sync = {
-    identities: true, look: true, agents: true, store: true,
+    identities: true, look: true, agents: true, store: true, blossom: true,
     applyLook: true, applyAgents: true, autoApplyBarLayout: false,
     ...(config.sync || {}),
   };

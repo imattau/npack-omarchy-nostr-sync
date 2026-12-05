@@ -8,7 +8,21 @@
 // spaces of two different sync groups never mix.
 
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { connectWebSocket } from "./ws.mjs";
+import {
+  deriveBlossomUrl,
+  downloadBlob,
+  encryptBlob,
+  decryptBlob,
+  extForMime,
+  mimeForPath,
+  sha256Hex,
+  uploadBlob,
+  MAX_BLOB_BYTES,
+} from "./blossom.mjs";
 import {
   nip44ConversationKey,
   nip44Encrypt,
@@ -46,13 +60,14 @@ function fingerprint(value) {
 }
 
 export class SyncEngine {
-  constructor({ config, paths, saveConfig, log = () => {}, changed = () => {}, discovery = null }) {
+  constructor({ config, paths, saveConfig, log = () => {}, changed = () => {}, discovery = null, blossom = null }) {
     this.config = config;
     this.paths = paths;
     this.saveConfig = saveConfig;
     this.log = log;
     this.changed = changed;
     this.discovery = discovery;
+    this.blossom = blossom;
 
     this.ws = null;
     this.running = false;
@@ -424,7 +439,8 @@ export class SyncEngine {
         needsSave = true;
         if (this.config.sync.applyLook) {
           this.lookApplying = true;
-          applyLook(payload, { applyBarLayout: this.config.sync.autoApplyBarLayout, log: this.log })
+          this.resolveWallpaperBlob(payload)
+            .then((resolved) => applyLook(resolved, { applyBarLayout: this.config.sync.autoApplyBarLayout, log: this.log }))
             .then(async (results) => {
               const failure = results.find((result) => result.ok === false);
               if (failure) this.setError(`${failure.action}: ${failure.error || "failed"}`.slice(0, 300));
@@ -735,15 +751,121 @@ export class SyncEngine {
     if (!(key in this.config.sync)) return { ok: false, error: "Unknown sync option." };
     if (typeof this.config.sync[key] !== "boolean") return { ok: false, error: "Not a boolean option." };
     this.config.sync[key] = !!value;
+    if (key === "blossom" && this.blossom) this.blossom.setEnabled(!!value);
     this.persist();
     if (key === "look" && value) this.pollLook();
     if (key === "agents" && value) this.pollAgents();
+    if (key === "blossom" && value && this.config.sync.look) this.pollLook();
     this.changed();
     return { ok: true };
   }
 
+  blossomBaseUrl() {
+    return deriveBlossomUrl(this.relayUrl());
+  }
+
+  async attachWallpaperBlob(look) {
+    if (!this.config.sync.blossom || !this.blossom || !look || !look.wallpaper) return look;
+    if (!existsSync(look.wallpaper)) return look;
+    try {
+      const raw = await readFile(look.wallpaper);
+      if (raw.length === 0 || raw.length > MAX_BLOB_BYTES) return look;
+      const enc = encryptBlob(raw);
+      await this.blossom.putBuffer(enc.ciphertext, {
+        type: "application/octet-stream",
+        pubkey: this.config.defaultIdentity,
+      });
+      const space = this.space();
+      const baseUrl = this.blossomBaseUrl();
+      const isRemoteHost = !this.autoHosting && this.config.relay.mode !== "host" && baseUrl;
+      if (isRemoteHost && space && space.nsec) {
+        await uploadBlob({
+          baseUrl,
+          buffer: enc.ciphertext,
+          mime: "application/octet-stream",
+          secret: space.nsec,
+        }).catch((error) => this.log(`blossom wallpaper upload skipped: ${error.message}`));
+      }
+      const mime = mimeForPath(look.wallpaper, "image/jpeg");
+      look.wallpaperBlob = {
+        sha256: enc.ciphertextSha256,
+        plaintextSha256: enc.plaintextSha256,
+        key: enc.keyHex,
+        iv: enc.ivHex,
+        tag: enc.tagHex,
+        mime,
+        ext: extForMime(mime, ".jpg"),
+        size: enc.size,
+      };
+    } catch (error) {
+      this.log(`blossom attach wallpaper: ${error.message}`);
+    }
+    return look;
+  }
+
+  async resolveWallpaperBlob(payload) {
+    if (!payload || typeof payload !== "object") return payload;
+    const blob = payload.wallpaperBlob;
+    if (!this.config.sync.blossom || !blob || !/^[0-9a-f]{64}$/.test(blob.sha256 || "")) return payload;
+
+    const ext = typeof blob.ext === "string" && /^\.[a-z0-9]{1,8}$/i.test(blob.ext) ? blob.ext : ".jpg";
+    const fileId = /^[0-9a-f]{64}$/.test(blob.plaintextSha256 || "") ? blob.plaintextSha256 : blob.sha256;
+    const wallpapersDir = this.paths && this.paths.wallpapers ? this.paths.wallpapers : "";
+    const cachedPath = wallpapersDir ? join(wallpapersDir, `${fileId}${ext}`) : "";
+
+    if (payload.wallpaper && existsSync(payload.wallpaper)) {
+      if (this.blossom && !this.blossom.has(blob.sha256)) {
+        const space = this.space();
+        const baseUrl = this.blossomBaseUrl();
+        if (baseUrl && space && space.nsec) {
+          downloadBlob({ baseUrl, sha256: blob.sha256, secret: space.nsec })
+            .then((buf) => this.blossom.putBuffer(buf, { type: "application/octet-stream", pubkey: space.pubkey }))
+            .catch(() => {});
+        }
+      }
+      return payload;
+    }
+
+    if (cachedPath && existsSync(cachedPath)) {
+      return { ...payload, wallpaper: cachedPath };
+    }
+
+    if (!wallpapersDir || !blob.key || !blob.iv || !blob.tag) return payload;
+
+    try {
+      let ciphertext = this.blossom ? await this.blossom.getBuffer(blob.sha256) : null;
+      if (!ciphertext) {
+        const space = this.space();
+        const baseUrl = this.blossomBaseUrl();
+        if (!baseUrl || !space || !space.nsec) return payload;
+        ciphertext = await downloadBlob({ baseUrl, sha256: blob.sha256, secret: space.nsec });
+        if (this.blossom) {
+          await this.blossom.putBuffer(ciphertext, {
+            type: "application/octet-stream",
+            pubkey: space.pubkey,
+          });
+        }
+      }
+      const plaintext = decryptBlob(ciphertext, {
+        keyHex: blob.key,
+        ivHex: blob.iv,
+        tagHex: blob.tag,
+      });
+      if (blob.plaintextSha256 && sha256Hex(plaintext) !== blob.plaintextSha256) {
+        throw new Error("Decrypted wallpaper hash mismatch");
+      }
+      await mkdir(wallpapersDir, { recursive: true });
+      await writeFile(cachedPath, plaintext, { mode: 0o600 });
+      return { ...payload, wallpaper: cachedPath };
+    } catch (error) {
+      this.log(`blossom resolve wallpaper: ${error.message}`);
+      return payload;
+    }
+  }
+
   async pushLook() {
     const look = await captureLook();
+    await this.attachWallpaperBlob(look);
     look.updatedAt = Date.now();
     this.config.look.lastPublished = look;
     this.persist();
@@ -754,9 +876,10 @@ export class SyncEngine {
   async applyLookNow() {
     const look = this.config.look.lastPublished;
     if (!look) return { ok: false, error: "No synced look has arrived yet." };
+    const resolved = await this.resolveWallpaperBlob(look);
     // Bar layout stays a separate, explicit action so a theme push cannot
     // rearrange another desktop's bar by accident.
-    const results = await applyLook(look, {
+    const results = await applyLook(resolved, {
       applyBarLayout: false,
       log: this.log,
     });
@@ -786,6 +909,7 @@ export class SyncEngine {
       // local one during an ordinary theme change.
       const baseline = this.config.look.lastPublished;
       look.barLayout = baseline && baseline.barLayout ? baseline.barLayout : look.barLayout;
+      await this.attachWallpaperBlob(look);
       look.updatedAt = Date.now();
       this.config.look.lastPublished = look;
       this.persist();
@@ -964,6 +1088,7 @@ export class SyncEngine {
         look: this.config.sync.look,
         agents: this.config.sync.agents,
         store: this.config.sync.store,
+        blossom: this.config.sync.blossom,
         applyLook: this.config.sync.applyLook,
         applyAgents: this.config.sync.applyAgents,
         storeKeys: Object.keys(this.config.store).length,
