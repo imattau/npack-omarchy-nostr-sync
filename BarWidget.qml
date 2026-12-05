@@ -102,6 +102,7 @@ BarWidget {
     bar: root.bar
     text: root.hasError ? "󰀦" : "󰓦"
     active: root.hasError
+    dimmed: !root.hasError && (!root.daemonUp || root.relayMode === "off")
     tooltipText: !root.daemonUp
       ? strings.t("tooltip.offline")
       : root.hasError

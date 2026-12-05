@@ -1,6 +1,9 @@
 {
   "title": "Nostr Sync",
   "back": "Back",
+  "tabs.overview": "Overview",
+  "tabs.sharing": "Sharing",
+  "tabs.vault": "Vault",
   "tooltip.synced": {
     "one": "Nostr Sync · %1 identity",
     "other": "Nostr Sync · %1 identities"

@@ -6,11 +6,10 @@ import qs.Ui
 
 // The card behind the bar icon.
 //
-// Each job gets its own view — status/relay, sharing, identities, add an
-// identity, invite, join, rename — so controls that look alike do not end up
-// meaning different things in one long scroll. The main view is a read-out
-// with primary actions; anything that needs typing happens in a subview with
-// a back button.
+// Main view uses a unified hero header, segmented tab bar (Overview, Sharing,
+// Vault), and a sticky sync footer so the card stays compact and scannable.
+// Anything that needs typing or key inspection happens in a focused subview
+// with a back button.
 Item {
   id: root
 
@@ -44,15 +43,17 @@ Item {
 
   readonly property color fg: Commons.Color.popups.text
   readonly property color muted: Commons.Util.alpha(fg, 0.72)
-  readonly property color faint: Commons.Util.alpha(fg, 0.52)
+  readonly property color faint: Commons.Util.alpha(fg, 0.50)
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
   readonly property color surface: Commons.Util.alpha(fg, 0.045)
-  readonly property color surfaceStrong: Commons.Util.alpha(fg, 0.08)
+  readonly property color surfaceStrong: Commons.Util.alpha(fg, 0.09)
+  readonly property color hairline: Commons.Util.alpha(fg, 0.10)
   readonly property int pad: Style.space(12)
   readonly property int gap: Style.space(10)
 
   property string view: "main"
+  property string activeTab: "overview"
   property string localError: ""
   property string copiedKey: ""
   property string confirmDelete: ""
@@ -194,6 +195,7 @@ Item {
     root.generateLabel = ""
     root.addNsec = ""
     root.view = "main"
+    root.activeTab = "vault"
   }
 
   function submitImport() {
@@ -205,6 +207,7 @@ Item {
     root.importLabel = ""
     root.addNsec = ""
     root.view = "main"
+    root.activeTab = "vault"
   }
 
   function submitRename() {
@@ -213,6 +216,7 @@ Item {
     root.renameTarget = ""
     root.renameLabel = ""
     root.view = "main"
+    root.activeTab = "vault"
   }
 
   function openRename(identity) {
@@ -230,6 +234,7 @@ Item {
     root.request("join", { nsec: root.joinNsec.trim(), url: url })
     root.joinNsec = ""
     root.view = "main"
+    root.activeTab = "overview"
   }
 
   function submitUrl() {
@@ -269,15 +274,15 @@ Item {
     bar: root.bar
     owner: root
     open: root.open
-    contentWidth: popup.fittedContentWidth(Style.space(420))
+    contentWidth: popup.fittedContentWidth(Style.space(400))
     contentHeight: popup.fittedContentHeight(
-      body.implicitHeight + (root.view === "main" ? footerRow.implicitHeight + root.gap : 0),
-      Style.space(760))
+      body.implicitHeight + (root.view === "main" ? footerRow.implicitHeight + root.gap + Style.space(6) : 0),
+      Style.space(640))
 
     Flickable {
       id: flick
       width: parent.width
-      height: Math.max(0, parent.height - (root.view === "main" ? footerRow.implicitHeight + root.gap : 0))
+      height: Math.max(0, parent.height - (root.view === "main" ? footerRow.implicitHeight + root.gap + Style.space(6) : 0))
       contentWidth: width
       contentHeight: body.implicitHeight
       clip: true
@@ -288,42 +293,95 @@ Item {
         width: flick.width
         spacing: root.gap
 
-        // ------------------------------------------------------------ header
+        // ======================================================== hero header
         Item {
           width: parent.width
-          height: headerRow.implicitHeight
+          height: root.view === "main" ? heroRow.implicitHeight : subviewHeader.implicitHeight
 
+          // Main hero header
           Row {
-            id: headerRow
+            id: heroRow
             visible: root.view === "main"
             width: parent.width
-            spacing: Style.space(8)
+            spacing: Style.space(10)
 
-            PlainText {
-              text: "󰓦"
-              color: root.accent
-              font.family: Style.font.family
-              font.pixelSize: Style.font.heading
+            Rectangle {
+              id: heroBadge
+              width: Style.space(38)
+              height: width
+              radius: Style.cornerRadius
+              color: Commons.Util.alpha(root.statusColor, 0.14)
+              border.width: 1
+              border.color: Commons.Util.alpha(root.statusColor, 0.28)
               anchors.verticalCenter: parent.verticalCenter
+
+              PlainText {
+                anchors.centerIn: parent
+                text: root.errorText !== "" ? "󰀦" : "󰓦"
+                color: root.statusColor
+                font.family: Style.font.family
+                font.pixelSize: Style.font.heading
+              }
             }
 
             Column {
-              width: parent.width - Style.space(30)
-              spacing: Style.space(1)
+              width: Math.max(0, parent.width - heroBadge.width - headerSyncBtn.width - Style.space(20))
+              spacing: Style.space(2)
+              anchors.verticalCenter: parent.verticalCenter
 
-              PlainText {
-                text: strings.t("title")
-                color: root.fg
-                font.family: Style.font.family
-                font.pixelSize: Style.font.title
-                font.bold: true
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+
+                PlainText {
+                  text: strings.t("title")
+                  color: root.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.title
+                  font.bold: true
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Rectangle {
+                  id: statusPill
+                  width: statusPillRow.implicitWidth + Style.space(12)
+                  height: statusPillRow.implicitHeight + Style.space(4)
+                  radius: height / 2
+                  color: Commons.Util.alpha(root.statusColor, 0.14)
+                  border.width: 1
+                  border.color: Commons.Util.alpha(root.statusColor, 0.25)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Row {
+                    id: statusPillRow
+                    anchors.centerIn: parent
+                    spacing: Style.space(5)
+
+                    Rectangle {
+                      width: Style.space(6)
+                      height: width
+                      radius: width / 2
+                      color: root.statusColor
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    PlainText {
+                      text: root.statusText
+                      color: root.statusColor
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+                  }
+                }
               }
+
               PlainText {
                 width: parent.width
                 text: {
                   var device = root.status && root.status.deviceName ? String(root.status.deviceName) : ""
                   var npub = root.space && root.space.npub ? String(root.space.npub) : ""
-                  return npub ? device + " · " + npub.slice(0, 14) + "…" : device
+                  return npub ? device + " · " + npub.slice(0, 16) + "…" : device
                 }
                 color: root.faint
                 font.family: Style.font.family
@@ -331,22 +389,38 @@ Item {
                 elide: Text.ElideRight
               }
             }
+
+            Button {
+              id: headerSyncBtn
+              iconText: "󰑓"
+              tooltipText: strings.t("sync.now")
+              foreground: root.muted
+              iconSize: Style.font.icon
+              horizontalPadding: Style.space(6)
+              verticalPadding: Style.space(6)
+              anchors.verticalCenter: parent.verticalCenter
+              onClicked: root.request("sync.now")
+            }
           }
 
+          // Subview header
           Row {
+            id: subviewHeader
             visible: root.view !== "main"
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(8)
 
             Button {
               text: Commons.I18n.rightToLeft ? "→" : "←"
               tooltipText: strings.t("back")
               foreground: root.fg
+              bordered: true
               fontSize: Style.font.icon
-              horizontalPadding: Style.space(6)
+              horizontalPadding: Style.space(7)
               verticalPadding: Style.space(3)
               onClicked: root.back()
             }
+
             PlainText {
               text: root.viewTitle
               color: root.fg
@@ -358,85 +432,144 @@ Item {
           }
         }
 
-        // ------------------------------------------------------------- status
-        Item {
-          width: parent.width
-          height: statusRow.implicitHeight
-          visible: root.view === "main"
-
-          Row {
-            id: statusRow
-            spacing: Style.space(6)
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-
-            Rectangle {
-              width: Style.space(6)
-              height: width
-              radius: width / 2
-              color: root.statusColor
-              anchors.verticalCenter: parent.verticalCenter
-            }
-            PlainText {
-              text: root.statusText
-              color: root.statusColor
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-            PlainText {
-              visible: root.identities.length > 0
-              text: strings.tn("status.identityCount", root.identities.length)
-                .arg(Commons.I18n.formatNumber(root.identities.length))
-              color: root.faint
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              anchors.verticalCenter: parent.verticalCenter
-            }
-          }
-        }
-
         // ---------------------------------------------------------- error box
         Rectangle {
           width: parent.width
-          height: errorText.implicitHeight + root.pad
+          height: errorRow.implicitHeight + root.pad
           visible: root.errorText !== ""
           radius: Style.cornerRadius
           color: Commons.Util.alpha(root.urgent, 0.12)
           border.width: 1
           border.color: Commons.Util.alpha(root.urgent, 0.35)
 
-          PlainText {
-            id: errorText
+          Row {
+            id: errorRow
             x: root.pad
             y: root.pad / 2
             width: parent.width - root.pad * 2
-            text: root.errorText
-            color: root.urgent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
+            spacing: Style.space(6)
+
+            PlainText {
+              text: "󰀦"
+              color: root.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              anchors.top: parent.top
+            }
+
+            PlainText {
+              width: parent.width - Style.space(20)
+              text: root.errorText
+              color: root.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
           }
         }
 
-        // ================================================================ main
+        // ====================================================== segmented tabs
+        Rectangle {
+          visible: root.view === "main"
+          width: parent.width
+          height: tabRow.implicitHeight + Style.space(6)
+          radius: Style.cornerRadius
+          color: root.surface
+
+          Row {
+            id: tabRow
+            x: Style.space(3)
+            y: Style.space(3)
+            width: parent.width - Style.space(6)
+            spacing: Style.space(3)
+
+            Repeater {
+              model: [
+                { id: "overview", label: strings.t("tabs.overview"), badge: root.peersOnline > 0 ? Commons.I18n.formatNumber(root.peersOnline) : "" },
+                { id: "sharing", label: strings.t("tabs.sharing"), badge: "" },
+                { id: "vault", label: strings.t("tabs.vault"), badge: root.identities.length > 0 ? Commons.I18n.formatNumber(root.identities.length) : "" }
+              ]
+
+              delegate: Rectangle {
+                required property var modelData
+                readonly property bool current: root.activeTab === modelData.id
+                width: (tabRow.width - Style.space(6)) / 3
+                height: tabInner.implicitHeight + Style.space(8)
+                radius: Math.max(0, Style.cornerRadius - Style.space(2))
+                color: current
+                  ? Commons.Util.alpha(root.accent, 0.16)
+                  : tabHover.hovered
+                    ? root.surfaceStrong
+                    : "transparent"
+                border.width: current ? 1 : 0
+                border.color: Commons.Util.alpha(root.accent, 0.30)
+
+                Behavior on color {
+                  ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+                }
+
+                HoverHandler { id: tabHover }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.activeTab = modelData.id
+                }
+
+                Row {
+                  id: tabInner
+                  anchors.centerIn: parent
+                  spacing: Style.space(5)
+
+                  PlainText {
+                    text: modelData.label
+                    color: current ? root.accent : (tabHover.hovered ? root.fg : root.muted)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: current
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Rectangle {
+                    visible: modelData.badge !== ""
+                    width: badgeText.implicitWidth + Style.space(8)
+                    height: badgeText.implicitHeight + Style.space(2)
+                    radius: height / 2
+                    color: current
+                      ? Commons.Util.alpha(root.accent, 0.22)
+                      : root.surfaceStrong
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    PlainText {
+                      id: badgeText
+                      anchors.centerIn: parent
+                      text: modelData.badge
+                      color: current ? root.accent : root.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: current
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // ============================================================ main view
         Column {
           width: parent.width
           visible: root.view === "main"
           spacing: root.gap
 
-          // --------------------------------------------------------- relay
-          Rectangle {
+          // ----------------------------------------------------- tab: overview
+          Column {
             width: parent.width
-            height: relayInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
+            visible: root.activeTab === "overview"
+            spacing: root.gap
 
+            // Relay section
             Column {
-              id: relayInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
+              width: parent.width
               spacing: Style.space(8)
 
               PanelSectionHeader {
@@ -445,28 +578,20 @@ Item {
                 fontSize: Style.font.caption
               }
 
-              Row {
-                spacing: Style.space(4)
-
-                Repeater {
-                  model: [
-                    { label: strings.t("relay.host"), mode: "host", tip: strings.t("relay.hostTip") },
-                    { label: strings.t("relay.auto"), mode: "auto", tip: strings.t("relay.autoTip") },
-                    { label: strings.t("relay.join"), mode: "join", tip: strings.t("relay.joinTip") },
-                    { label: strings.t("relay.off"), mode: "off", tip: strings.t("relay.offTip") }
-                  ]
-                  delegate: Button {
-                    required property var modelData
-                    text: modelData.label
-                    tooltipText: modelData.tip
-                    selected: root.relay.mode === modelData.mode
-                    foreground: root.fg
-                    fontSize: Style.font.bodySmall
-                    horizontalPadding: Style.space(9)
-                    verticalPadding: Style.space(4)
-                    onClicked: root.request("relay.set", { mode: modelData.mode })
-                  }
-                }
+              ButtonGroup {
+                width: parent.width
+                focusable: false
+                foreground: root.fg
+                accent: root.accent
+                fontSize: Style.font.bodySmall
+                value: root.relay.mode || ""
+                options: [
+                  { value: "host", label: strings.t("relay.host"), tooltip: strings.t("relay.hostTip") },
+                  { value: "auto", label: strings.t("relay.auto"), tooltip: strings.t("relay.autoTip") },
+                  { value: "join", label: strings.t("relay.join"), tooltip: strings.t("relay.joinTip") },
+                  { value: "off", label: strings.t("relay.off"), tooltip: strings.t("relay.offTip") }
+                ]
+                onChanged: function(mode) { root.request("relay.set", { mode: mode }) }
               }
 
               PlainText {
@@ -478,14 +603,53 @@ Item {
                 wrapMode: Text.WordWrap
               }
 
-              PlainText {
+              // Copyable relay address chip
+              BorderSurface {
+                visible: root.relayAddress !== ""
                 width: parent.width
-                visible: text !== ""
-                text: root.relayAddress
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideMiddle
+                implicitHeight: addressRow.implicitHeight + Style.space(10)
+                radius: Style.cornerRadius
+                color: root.surface
+                borderSpec: Border.controlSpec("normal", root.fg, root.accent)
+
+                Row {
+                  id: addressRow
+                  x: Style.space(10)
+                  width: parent.width - Style.space(16)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  PlainText {
+                    text: "󰒍"
+                    color: root.faint
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  PlainText {
+                    width: Math.max(0, parent.width - copyAddrBtn.width - Style.space(22))
+                    text: root.relayAddress
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideMiddle
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Button {
+                    id: copyAddrBtn
+                    text: root.copiedKey === "addr" ? strings.t("invite.copied") : ""
+                    iconText: root.copiedKey === "addr" ? "󰄬" : "󰆏"
+                    tooltipText: strings.t("invite.copyRelay")
+                    foreground: root.copiedKey === "addr" ? root.accent : root.muted
+                    fontSize: Style.font.caption
+                    iconSize: Style.font.bodySmall
+                    horizontalPadding: Style.space(6)
+                    verticalPadding: Style.space(2)
+                    onClicked: root.copyValue("addr", root.relayAddress)
+                  }
+                }
               }
 
               Toggle {
@@ -513,11 +677,14 @@ Item {
                   bordered: true
                   fontSize: Style.font.caption
                   horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
+                  verticalPadding: Style.space(4)
                   onClicked: root.openView("join")
                 }
 
-                Item { width: Math.max(0, parent.width - pairingButton.width - Style.space(6)); height: 1 }
+                Item {
+                  width: Math.max(0, parent.width - pairingButton.width - ((!root.hosting && root.connected) ? Style.space(6) : 0))
+                  height: 1
+                }
 
                 Button {
                   id: pairingButton
@@ -526,11 +693,13 @@ Item {
                     : root.connected
                       ? strings.t("relay.invite")
                       : strings.t("relay.joinGroup")
+                  iconText: root.relayOff ? "󰐊" : (root.connected ? "󰐕" : "󰌷")
                   selected: true
                   foreground: root.fg
                   fontSize: Style.font.bodySmall
+                  iconSize: Style.font.bodySmall
                   horizontalPadding: Style.space(10)
-                  verticalPadding: Style.space(4)
+                  verticalPadding: Style.space(5)
                   onClicked: {
                     if (root.relayOff) root.request("relay.set", { mode: "auto" })
                     else if (root.connected) root.openView("invite")
@@ -539,25 +708,17 @@ Item {
                 }
               }
             }
-          }
 
-          // ---------------------------------------------------- connections
-          Rectangle {
-            width: parent.width
-            height: connectionsInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
+            PanelSeparator { foreground: root.fg }
 
+            // Connections section
             Column {
-              id: connectionsInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
+              width: parent.width
               spacing: Style.space(6)
 
               Item {
                 width: parent.width
-                height: Math.max(connectionsTitle.implicitHeight, relayClientsText.implicitHeight)
+                height: Math.max(connectionsTitle.implicitHeight, connMetaText.implicitHeight)
 
                 PanelSectionHeader {
                   id: connectionsTitle
@@ -569,10 +730,12 @@ Item {
                 }
 
                 PlainText {
-                  id: relayClientsText
-                  visible: root.hosting
-                  text: strings.tn("connections.relayClients", root.relayClients)
-                    .arg(Commons.I18n.formatNumber(root.relayClients))
+                  id: connMetaText
+                  text: root.hosting
+                    ? strings.tn("connections.relayClients", root.relayClients).arg(Commons.I18n.formatNumber(root.relayClients))
+                    : (root.peersOnline > 0
+                        ? strings.tn("connections.online", root.peersOnline).arg(Commons.I18n.formatNumber(root.peersOnline))
+                        : "")
                   color: root.faint
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
@@ -581,43 +744,24 @@ Item {
                 }
               }
 
-              Row {
-                spacing: Style.space(6)
-
-                Rectangle {
-                  width: Style.space(6)
-                  height: width
-                  radius: width / 2
-                  color: root.peersOnline > 0 ? root.accent : root.faint
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-                PlainText {
-                  text: root.peersOnline > 0
-                    ? strings.tn("connections.online", root.peersOnline)
-                        .arg(Commons.I18n.formatNumber(root.peersOnline))
-                    : strings.t("connections.none")
-                  color: root.peersOnline > 0 ? root.fg : root.muted
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-              }
-
               Repeater {
                 model: root.peerList.slice(0, 4)
-                delegate: Item {
+                delegate: Rectangle {
                   required property var modelData
-                  width: connectionsInner.width
-                  height: peerRow.implicitHeight + Style.space(4)
+                  width: parent.width
+                  height: peerRow.implicitHeight + Style.space(12)
+                  radius: Style.cornerRadius
+                  color: root.surface
 
                   Row {
                     id: peerRow
-                    width: parent.width
-                    spacing: Style.space(6)
+                    x: Style.space(10)
+                    width: parent.width - Style.space(20)
+                    spacing: Style.space(8)
                     anchors.verticalCenter: parent.verticalCenter
 
                     Rectangle {
-                      width: Style.space(6)
+                      width: Style.space(7)
                       height: width
                       radius: width / 2
                       color: modelData.online ? root.accent : root.faint
@@ -625,7 +769,7 @@ Item {
                     }
 
                     Column {
-                      width: Math.max(0, parent.width - seenText.width - Style.space(18))
+                      width: Math.max(0, parent.width - seenPill.width - Style.space(22))
                       spacing: 0
 
                       PlainText {
@@ -634,6 +778,7 @@ Item {
                         color: root.fg
                         font.family: Style.font.family
                         font.pixelSize: Style.font.bodySmall
+                        font.bold: modelData.online === true
                         elide: Text.ElideRight
                       }
                       PlainText {
@@ -646,112 +791,155 @@ Item {
                       }
                     }
 
-                    PlainText {
-                      id: seenText
-                      text: modelData.online ? strings.t("connections.now") : root.relativeTime(modelData.lastSeen)
-                      color: root.faint
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
+                    Rectangle {
+                      id: seenPill
+                      width: seenText.implicitWidth + Style.space(10)
+                      height: seenText.implicitHeight + Style.space(4)
+                      radius: height / 2
+                      color: modelData.online ? Commons.Util.alpha(root.accent, 0.14) : root.surfaceStrong
                       anchors.verticalCenter: parent.verticalCenter
+
+                      PlainText {
+                        id: seenText
+                        anchors.centerIn: parent
+                        text: modelData.online ? strings.t("connections.now") : root.relativeTime(modelData.lastSeen)
+                        color: modelData.online ? root.accent : root.faint
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
                     }
                   }
                 }
               }
 
-              PlainText {
-                width: parent.width
+              // Empty state for peers
+              Rectangle {
                 visible: root.peerList.length === 0
-                text: strings.t("connections.hint")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
+                width: parent.width
+                height: emptyPeersRow.implicitHeight + Style.space(14)
+                radius: Style.cornerRadius
+                color: root.surface
+
+                Row {
+                  id: emptyPeersRow
+                  x: Style.space(10)
+                  width: parent.width - Style.space(20)
+                  spacing: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  PlainText {
+                    text: "󰍹"
+                    color: root.faint
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.heading
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Column {
+                    width: parent.width - Style.space(32)
+                    spacing: Style.space(2)
+
+                    PlainText {
+                      width: parent.width
+                      text: strings.t("connections.none")
+                      color: root.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    PlainText {
+                      width: parent.width
+                      text: strings.t("connections.hint")
+                      color: root.faint
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.WordWrap
+                    }
+                  }
+                }
               }
             }
           }
 
-          // -------------------------------------------------------- sharing
-          Rectangle {
+          // ------------------------------------------------------ tab: sharing
+          Column {
             width: parent.width
-            height: sharingInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
+            visible: root.activeTab === "sharing"
+            spacing: root.gap
 
-            Column {
-              id: sharingInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.look")
+              description: strings.t("sharing.lookDescription")
+              checked: root.sync.look === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              descriptionSize: Style.font.caption
+              onClicked: root.request("sync.set", { key: "look", value: !(root.sync.look === true) })
+            }
+
+            Row {
+              width: parent.width
+              visible: root.sync.look === true
               spacing: Style.space(6)
 
-              PanelSectionHeader {
-                text: strings.t("sharing.title")
-                foreground: root.fg
-                fontSize: Style.font.caption
-              }
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.look")
-                description: strings.t("sharing.lookDescription")
-                checked: root.sync.look === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("sync.set", { key: "look", value: !(root.sync.look === true) })
-              }
-
-              Row {
-                width: parent.width
-                visible: root.sync.look === true
-                spacing: Style.space(6)
-
-                Button {
-                  text: strings.t("sharing.shareLook")
-                  tooltipText: strings.t("sharing.shareLookTip")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.request("look.push")
-                }
-                Button {
-                  text: strings.t("sharing.applyLook")
-                  tooltipText: strings.t("sharing.applyLookTip")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.request("look.apply")
-                }
-              }
-
               Button {
-                width: parent.width
-                visible: root.sync.hasPendingBarLayout === true
-                text: strings.t("sharing.applyBarLayout")
+                text: strings.t("sharing.shareLook")
+                iconText: "󰕒"
+                tooltipText: strings.t("sharing.shareLookTip")
                 foreground: root.fg
                 bordered: true
                 fontSize: Style.font.caption
+                iconSize: Style.font.bodySmall
                 horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(3)
-                onClicked: root.request("bar.apply")
+                verticalPadding: Style.space(4)
+                onClicked: root.request("look.push")
               }
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.agents")
-                description: strings.t("sharing.agentsDescription")
-                checked: root.sync.agents === true
+              Button {
+                text: strings.t("sharing.applyLook")
+                iconText: "󰸉"
+                tooltipText: strings.t("sharing.applyLookTip")
                 foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("sync.set", { key: "agents", value: !(root.sync.agents === true) })
+                bordered: true
+                fontSize: Style.font.caption
+                iconSize: Style.font.bodySmall
+                horizontalPadding: Style.space(8)
+                verticalPadding: Style.space(4)
+                onClicked: root.request("look.apply")
               }
+            }
+
+            Button {
+              width: parent.width
+              visible: root.sync.hasPendingBarLayout === true
+              text: strings.t("sharing.applyBarLayout")
+              selected: true
+              foreground: root.fg
+              fontSize: Style.font.caption
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(4)
+              onClicked: root.request("bar.apply")
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.agents")
+              description: strings.t("sharing.agentsDescription")
+              checked: root.sync.agents === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              descriptionSize: Style.font.caption
+              onClicked: root.request("sync.set", { key: "agents", value: !(root.sync.agents === true) })
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
 
               Toggle {
                 width: parent.width
@@ -765,191 +953,207 @@ Item {
                 onClicked: root.request("sync.set", { key: "store", value: !(root.sync.store === true) })
               }
 
-              PlainText {
-                width: parent.width
-                text: strings.t("sharing.storeKeys").arg(Commons.I18n.formatNumber(root.sync.storeKeys || 0))
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
+              Rectangle {
+                width: storeKeysLabel.implicitWidth + Style.space(12)
+                height: storeKeysLabel.implicitHeight + Style.space(4)
+                radius: Style.cornerRadius
+                color: root.surface
+
+                PlainText {
+                  id: storeKeysLabel
+                  anchors.centerIn: parent
+                  text: strings.t("sharing.storeKeys").arg(Commons.I18n.formatNumber(root.sync.storeKeys || 0))
+                  color: root.faint
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
               }
             }
           }
 
-          // ----------------------------------------------------- identities
-          Rectangle {
+          // -------------------------------------------------------- tab: vault
+          Column {
             width: parent.width
-            height: identitiesInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
+            visible: root.activeTab === "vault"
+            spacing: Style.space(8)
 
-            Column {
-              id: identitiesInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
-              spacing: Style.space(4)
+            Item {
+              width: parent.width
+              height: Math.max(identitiesTitle.implicitHeight, addIdentityButton.implicitHeight)
 
-              Item {
-                width: parent.width
-                height: Math.max(identitiesTitle.implicitHeight, addIdentityButton.implicitHeight)
-
-                PanelSectionHeader {
-                  id: identitiesTitle
-                  text: strings.t("identities.title")
-                  foreground: root.fg
-                  fontSize: Style.font.caption
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Button {
-                  id: addIdentityButton
-                  text: strings.t("identities.add")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(7)
-                  verticalPadding: Style.space(2)
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  onClicked: root.openView("add")
-                }
+              PanelSectionHeader {
+                id: identitiesTitle
+                text: strings.t("identities.title")
+                foreground: root.fg
+                fontSize: Style.font.caption
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
               }
 
-              Repeater {
-                model: root.identities
-                delegate: Rectangle {
-                  required property var modelData
-                  width: identitiesInner.width
-                  height: identityRow.implicitHeight + Style.space(6)
-                  radius: Style.cornerRadius
-                  color: identityHover.hovered ? root.surfaceStrong : "transparent"
+              Button {
+                id: addIdentityButton
+                text: strings.t("identities.add")
+                iconText: "󰐕"
+                selected: true
+                foreground: root.fg
+                fontSize: Style.font.caption
+                iconSize: Style.font.bodySmall
+                horizontalPadding: Style.space(8)
+                verticalPadding: Style.space(3)
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: root.openView("add")
+              }
+            }
 
-                  HoverHandler { id: identityHover }
+            Repeater {
+              model: root.identities
+              delegate: BorderSurface {
+                required property var modelData
+                readonly property bool isSync: modelData.isDefault === true
+                width: parent.width
+                implicitHeight: identityRow.implicitHeight + Style.space(12)
+                radius: Style.cornerRadius
+                color: isSync
+                  ? Commons.Util.alpha(root.accent, 0.08)
+                  : (identityHover.hovered ? root.surfaceStrong : root.surface)
+                borderSpec: isSync
+                  ? Border.controlSpec("selected", root.fg, root.accent)
+                  : Border.controlSpec("normal", root.fg, root.accent)
 
-                  Item {
-                    id: identityRow
-                    width: parent.width
-                    height: implicitHeight
-                    implicitHeight: Math.max(identityText.implicitHeight, identityActions.implicitHeight)
+                HoverHandler { id: identityHover }
+
+                Item {
+                  id: identityRow
+                  x: Style.space(10)
+                  width: parent.width - Style.space(16)
+                  height: implicitHeight
+                  implicitHeight: Math.max(identityText.implicitHeight, identityActions.implicitHeight)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Column {
+                    id: identityText
+                    anchors.left: parent.left
+                    anchors.right: identityActions.left
+                    anchors.rightMargin: Style.space(6)
                     anchors.verticalCenter: parent.verticalCenter
+                    spacing: 0
 
-                    Column {
-                      id: identityText
-                      anchors.left: parent.left
-                      anchors.right: identityActions.left
-                      anchors.rightMargin: Style.space(6)
-                      anchors.verticalCenter: parent.verticalCenter
-                      spacing: 0
-
-                      PlainText {
-                        width: parent.width
-                        text: modelData.label
-                        color: modelData.isDefault ? root.accent : root.fg
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                        font.bold: modelData.isDefault
-                        elide: Text.ElideRight
-                      }
-                      PlainText {
-                        width: parent.width
-                        text: String(modelData.npub).slice(0, 22) + "…"
-                        color: root.faint
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
-                      }
+                    PlainText {
+                      width: parent.width
+                      text: modelData.label
+                      color: isSync ? root.accent : root.fg
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: isSync
+                      elide: Text.ElideRight
                     }
+                    PlainText {
+                      width: parent.width
+                      text: String(modelData.npub).slice(0, 22) + "…"
+                      color: root.faint
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
+                  }
 
-                    Row {
-                      id: identityActions
-                      anchors.right: parent.right
+                  Row {
+                    id: identityActions
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(4)
+
+                    Rectangle {
+                      visible: isSync
+                      width: syncBadgeText.implicitWidth + Style.space(10)
+                      height: syncBadgeText.implicitHeight + Style.space(4)
+                      radius: height / 2
+                      color: Commons.Util.alpha(root.accent, 0.18)
                       anchors.verticalCenter: parent.verticalCenter
-                      spacing: Style.space(3)
 
                       PlainText {
-                        visible: modelData.isDefault === true
+                        id: syncBadgeText
+                        anchors.centerIn: parent
                         text: strings.t("identities.syncBadge")
                         color: root.accent
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
                         font.bold: true
-                        anchors.verticalCenter: parent.verticalCenter
                       }
+                    }
 
-                      Button {
-                        visible: modelData.isDefault !== true
-                        text: strings.t("identities.use")
-                        tooltipText: strings.t("identities.useTip")
-                        foreground: root.fg
-                        bordered: true
-                        fontSize: Style.font.caption
-                        horizontalPadding: Style.space(6)
-                        verticalPadding: Style.space(2)
-                        onClicked: root.request("identity.default", { pubkey: modelData.pubkey })
-                      }
+                    Button {
+                      visible: !isSync
+                      text: strings.t("identities.use")
+                      tooltipText: strings.t("identities.useTip")
+                      foreground: root.fg
+                      bordered: true
+                      fontSize: Style.font.caption
+                      horizontalPadding: Style.space(7)
+                      verticalPadding: Style.space(2)
+                      onClicked: root.request("identity.default", { pubkey: modelData.pubkey })
+                    }
 
-                      Button {
-                        text: "󰏫"
-                        tooltipText: strings.t("identities.rename")
-                        foreground: root.muted
-                        fontSize: Style.font.bodySmall
-                        horizontalPadding: Style.space(4)
-                        verticalPadding: Style.space(2)
-                        onClicked: root.openRename(modelData)
-                      }
+                    Button {
+                      text: "󰏫"
+                      tooltipText: strings.t("identities.rename")
+                      foreground: root.muted
+                      fontSize: Style.font.bodySmall
+                      horizontalPadding: Style.space(5)
+                      verticalPadding: Style.space(2)
+                      onClicked: root.openRename(modelData)
+                    }
 
-                      Button {
-                        visible: modelData.isDefault !== true
-                        text: root.confirmDelete === modelData.pubkey
-                          ? strings.t("identities.confirm")
-                          : strings.t("identities.remove")
-                        tooltipText: strings.t("identities.delete")
-                        foreground: root.confirmDelete === modelData.pubkey ? root.urgent : root.muted
-                        bordered: true
-                        fontSize: Style.font.caption
-                        horizontalPadding: Style.space(6)
-                        verticalPadding: Style.space(2)
-                        onClicked: {
-                          if (root.confirmDelete === modelData.pubkey) {
-                            root.confirmDelete = ""
-                            root.request("identity.delete", { pubkey: modelData.pubkey })
-                          } else {
-                            root.confirmDelete = modelData.pubkey
-                            deleteConfirmTimer.restart()
-                          }
+                    Button {
+                      visible: !isSync
+                      text: root.confirmDelete === modelData.pubkey
+                        ? strings.t("identities.confirm")
+                        : "󰆴"
+                      tooltipText: strings.t("identities.delete")
+                      foreground: root.confirmDelete === modelData.pubkey ? root.urgent : root.muted
+                      bordered: root.confirmDelete === modelData.pubkey
+                      fontSize: root.confirmDelete === modelData.pubkey ? Style.font.caption : Style.font.bodySmall
+                      horizontalPadding: Style.space(5)
+                      verticalPadding: Style.space(2)
+                      onClicked: {
+                        if (root.confirmDelete === modelData.pubkey) {
+                          root.confirmDelete = ""
+                          root.request("identity.delete", { pubkey: modelData.pubkey })
+                        } else {
+                          root.confirmDelete = modelData.pubkey
+                          deleteConfirmTimer.restart()
                         }
                       }
                     }
                   }
                 }
               }
+            }
 
-              PlainText {
-                width: parent.width
-                visible: root.identities.length === 1
-                text: strings.t("identities.onlyOneHint")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
+            PlainText {
+              width: parent.width
+              visible: root.identities.length === 1
+              text: strings.t("identities.onlyOneHint")
+              color: root.faint
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
 
-              PlainText {
-                width: parent.width
-                visible: root.identities.length > 1
-                text: strings.t("identities.switchWarning")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
+            PlainText {
+              width: parent.width
+              visible: root.identities.length > 1
+              text: strings.t("identities.switchWarning")
+              color: root.faint
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
             }
           }
-
         }
 
-        // ============================================================== add
+        // ================================================================ add
         Column {
           width: parent.width
           visible: root.view === "add"
@@ -1119,82 +1323,112 @@ Item {
             wrapMode: Text.WordWrap
           }
 
-          Rectangle {
+          // Relay address copy field
+          Column {
             width: parent.width
-            height: inviteInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
+            spacing: Style.space(4)
 
-            Column {
-              id: inviteInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
-              spacing: Style.space(8)
+            PanelSectionHeader {
+              text: strings.t("invite.relay")
+              foreground: root.fg
+              fontSize: Style.font.caption
+            }
 
-              PlainText {
-                width: parent.width
-                text: strings.t("invite.relay")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
-              PlainText {
-                width: parent.width
-                text: root.inviteInfo && root.inviteInfo.relayUrl ? root.inviteInfo.relayUrl : (root.relay.lanUrl || "—")
-                color: root.fg
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                elide: Text.ElideMiddle
-              }
-              Button {
-                text: root.copiedKey === "relay" ? strings.t("invite.copied") : strings.t("invite.copyRelay")
-                foreground: root.fg
-                bordered: true
-                fontSize: Style.font.caption
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(3)
-                onClicked: root.copyValue("relay", root.inviteInfo && root.inviteInfo.relayUrl ? root.inviteInfo.relayUrl : root.relay.lanUrl)
-              }
+            BorderSurface {
+              width: parent.width
+              implicitHeight: inviteRelayRow.implicitHeight + Style.space(12)
+              radius: Style.cornerRadius
+              color: root.surface
+              borderSpec: Border.controlSpec("normal", root.fg, root.accent)
 
-              Rectangle {
-                width: parent.width
-                height: 1
-                color: Commons.Util.alpha(root.fg, 0.08)
-              }
-
-              PlainText {
-                width: parent.width
-                text: strings.t("invite.key")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
-              PlainText {
-                width: parent.width
-                text: root.masked(root.inviteInfo && root.inviteInfo.nsec ? root.inviteInfo.nsec : "")
-                color: root.fg
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WrapAnywhere
-              }
               Row {
+                id: inviteRelayRow
+                x: Style.space(10)
+                width: parent.width - Style.space(16)
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(6)
+
+                PlainText {
+                  width: Math.max(0, parent.width - inviteCopyRelayBtn.width - Style.space(6))
+                  text: root.inviteInfo && root.inviteInfo.relayUrl ? root.inviteInfo.relayUrl : (root.relay.lanUrl || "—")
+                  color: root.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideMiddle
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
                 Button {
-                  text: root.revealSecret ? strings.t("identities.hide") : strings.t("identities.reveal")
-                  foreground: root.fg
-                  bordered: true
+                  id: inviteCopyRelayBtn
+                  text: root.copiedKey === "relay" ? strings.t("invite.copied") : ""
+                  iconText: root.copiedKey === "relay" ? "󰄬" : "󰆏"
+                  tooltipText: strings.t("invite.copyRelay")
+                  foreground: root.copiedKey === "relay" ? root.accent : root.muted
                   fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
+                  iconSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(6)
+                  verticalPadding: Style.space(3)
+                  onClicked: root.copyValue("relay", root.inviteInfo && root.inviteInfo.relayUrl ? root.inviteInfo.relayUrl : root.relay.lanUrl)
+                }
+              }
+            }
+          }
+
+          // Sync key copy field
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+
+            PanelSectionHeader {
+              text: strings.t("invite.key")
+              foreground: root.fg
+              fontSize: Style.font.caption
+            }
+
+            BorderSurface {
+              width: parent.width
+              implicitHeight: inviteKeyRow.implicitHeight + Style.space(12)
+              radius: Style.cornerRadius
+              color: root.surface
+              borderSpec: Border.controlSpec("normal", root.fg, root.accent)
+
+              Row {
+                id: inviteKeyRow
+                x: Style.space(10)
+                width: parent.width - Style.space(16)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(4)
+
+                PlainText {
+                  width: Math.max(0, parent.width - inviteRevealBtn.width - inviteCopyKeyBtn.width - Style.space(8))
+                  text: root.masked(root.inviteInfo && root.inviteInfo.nsec ? root.inviteInfo.nsec : "")
+                  color: root.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WrapAnywhere
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Button {
+                  id: inviteRevealBtn
+                  iconText: root.revealSecret ? "󰈉" : "󰈈"
+                  tooltipText: root.revealSecret ? strings.t("identities.hide") : strings.t("identities.reveal")
+                  foreground: root.muted
+                  iconSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(6)
                   verticalPadding: Style.space(3)
                   onClicked: root.revealSecret = !root.revealSecret
                 }
+
                 Button {
-                  text: root.copiedKey === "key" ? strings.t("invite.copied") : strings.t("invite.copyKey")
-                  foreground: root.fg
-                  bordered: true
+                  id: inviteCopyKeyBtn
+                  text: root.copiedKey === "key" ? strings.t("invite.copied") : ""
+                  iconText: root.copiedKey === "key" ? "󰄬" : "󰆏"
+                  tooltipText: strings.t("invite.copyKey")
+                  foreground: root.copiedKey === "key" ? root.accent : root.muted
                   fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
+                  iconSize: Style.font.bodySmall
+                  horizontalPadding: Style.space(6)
                   verticalPadding: Style.space(3)
                   onClicked: root.copyValue("key", root.inviteInfo && root.inviteInfo.nsec ? root.inviteInfo.nsec : "")
                 }
@@ -1242,15 +1476,18 @@ Item {
 
               Item {
                 width: parent.width
-                height: joinRelayTitle.implicitHeight
+                height: Math.max(joinRelayTitle.implicitHeight, searchRelayBtn.implicitHeight)
 
                 PanelSectionHeader {
                   id: joinRelayTitle
                   text: strings.t("join.relayTitle")
                   foreground: root.fg
                   fontSize: Style.font.caption
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
                 }
                 Button {
+                  id: searchRelayBtn
                   text: strings.t("join.search")
                   foreground: root.fg
                   bordered: true
@@ -1475,8 +1712,7 @@ Item {
       }
     }
 
-    // A thin scroll read-out: the card is capped in height, and the main view
-    // can grow with the identity list.
+    // Thin scroll indicator when content overflows
     Rectangle {
       x: flick.width - width
       y: (flick.height - height) * Math.max(0, Math.min(1,
@@ -1488,16 +1724,14 @@ Item {
       visible: flick.contentHeight > flick.height + 1
     }
 
-    // The footer stays put while the body scrolls, so "Sync now" is always
-    // reachable even with a long identity list.
-    Rectangle {
+    // Sticky footer
+    PanelSeparator {
       visible: root.view === "main"
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.bottom: footerItem.top
       anchors.bottomMargin: Style.space(6)
-      height: 1
-      color: Commons.Util.alpha(root.fg, 0.08)
+      foreground: root.fg
     }
 
     Item {
@@ -1526,9 +1760,11 @@ Item {
         Button {
           id: syncNowButton
           text: strings.t("sync.now")
+          iconText: "󰑓"
           foreground: root.fg
           bordered: true
           fontSize: Style.font.caption
+          iconSize: Style.font.caption
           horizontalPadding: Style.space(8)
           verticalPadding: Style.space(3)
           onClicked: root.request("sync.now")
