@@ -103,5 +103,7 @@
   "sync.never": "Not synced yet",
   "relay.change": "Change relay",
   "relay.changeTip": "Choose another relay or enter its address",
-  "join.discoveryError": "Automatic discovery is unavailable. Enter the relay address."
+  "join.discoveryError": "Automatic discovery is unavailable. Enter the relay address.",
+  "tooltip.connecting": "Nostr Sync · connecting…",
+  "tooltip.paused": "Nostr Sync · paused"
 }
