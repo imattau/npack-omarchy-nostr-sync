@@ -9,7 +9,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -2333,8 +2333,22 @@ export class SyncEngine {
     const plan = installPlan(diff);
     if (!confirm || plan.commands.length === 0) return { ok: true, from: res.from, confirmed: false, plan };
     if (process.env.OMARCHY_SYNC_NO_LAUNCH === "1") return { ok: true, from: res.from, confirmed: true, launched: false, plan };
+    // Hand the terminal to Hyprland so it is a normal window owned by the desktop, not a child of this daemon.
+    // (A timeout here used to kill the launcher, and with it the terminal, five seconds in.)
     const launch = deps.launch || ((script) => new Promise((resolve) => {
-      execFile("omarchy-launch-terminal", ["--", "bash", "-c", script], { timeout: 5000 }, (error) => resolve(!error));
+      const quoted = `'${String(script).replace(/'/g, "'\\''")}'`;
+      execFile("hyprctl", ["dispatch", "exec", `omarchy-launch-terminal -- bash -c ${quoted}`], { timeout: 5000 }, (error, stdout) => {
+        if (!error && !/error/i.test(String(stdout || ""))) return resolve(true);
+        // No Hyprland to ask: start the terminal ourselves, detached and without a timeout.
+        try {
+          const child = spawn("omarchy-launch-terminal", ["--", "bash", "-c", script], { detached: true, stdio: "ignore" });
+          child.on("error", () => resolve(false));
+          child.unref();
+          setTimeout(() => resolve(true), 300);
+        } catch {
+          resolve(false);
+        }
+      });
     }));
     const launched = await launch(planScript(plan));
     return { ok: launched, from: res.from, confirmed: true, launched, plan, error: launched ? undefined : "Could not open a terminal." };

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.5
+
+- The install terminal falls back to a detached direct launch when Hyprland is unavailable (0.8.4 only used Hyprland and broke environments without it).
+
+## 0.8.4
+
+- Fix: the terminal opened by "Review & install" closed itself after 5 seconds (the launcher was killed by a timeout). It is now launched through Hyprland like any other window.
+
 ## 0.8.3
 
 - Sessions follow the group automatically: each desktop publishes its session shortly after start and whenever it changes (checked every 2 minutes), with no manual `session push`. Periodic pushes describe the desktop only; uncommitted work is uploaded when it is parked (lock/suspend). A "Continue from <device>?" prompt appears for a parked desktop or on unlock, not for routine updates. Turn off with `omarchy-nostr-sync session auto off`. Existing configs are switched to automatic once.
