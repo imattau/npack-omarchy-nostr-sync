@@ -41,6 +41,7 @@ import { Discovery } from "./discovery.mjs";
 import { LockWatcher, watchSleep } from "./autopush.mjs";
 import { diffInventory } from "./inventory.mjs";
 import { isMirrorUrl } from "./mirror.mjs";
+import { isAuthorized } from "./pairing.mjs";
 import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
@@ -754,6 +755,25 @@ async function handleCommand(command) {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
       }
+      case "pair.info": return { id, ok: true, data: engine.pairInfo() };
+      case "pair.add": return { id, ...engine.pairAdd(String(command.npub || ""), String(command.name || "")) };
+      case "pair.revoke": return { id, ...engine.pairRevoke(String(command.npub || "")) };
+      case "pair.join": {
+        try {
+          return { id, ...(await engine.pairJoin(String(command.url || ""), String(command.host || ""))) };
+        } catch (error) {
+          return { id, ok: false, error: String(error.message || error) };
+        }
+      }
+      case "pair.enforce": {
+        const on = command.on === true;
+        config.pairing.enforce = on;
+        if (on) config.pairing.useMachineAuth = true;
+        saveConfig(config);
+        if (relay) relay.requireAuth = on || config.relay.requireAuth === true;
+        broadcastStatus();
+        return { id, ok: true, enforce: on, note: "Restart the daemon so existing connections re-authenticate." };
+      }
       case "activity.list": {
         return { id, ok: true, data: { activity: config.activity.map((a, i) => ({ index: i, ...a })) } };
       }
@@ -1294,8 +1314,8 @@ async function main() {
 
   relay = new Relay({
     standardFrames: config.relay.standardFrames === true,
-    requireAuth: config.relay.requireAuth === true,
-    authorize: (pubkey) => config.identities.some((identity) => identity.pubkey === pubkey),
+    requireAuth: config.relay.requireAuth === true || config.pairing.enforce === true,
+    authorize: (pubkey) => isAuthorized(config, pubkey),
     path: paths.relayEvents,
     log,
     onChange: () => {

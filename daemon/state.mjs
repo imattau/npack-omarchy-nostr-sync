@@ -238,6 +238,14 @@ export function migrateConfig(input) {
   config.store = config.store && typeof config.store === "object" ? config.store : {};
   config.storeConflicts = config.storeConflicts && typeof config.storeConflicts === "object" ? config.storeConflicts : {};
   if (!Array.isArray(config.activity)) config.activity = [];
+  {
+    const p = config.pairing && typeof config.pairing === "object" ? config.pairing : {};
+    const devices = {};
+    for (const [k, v] of Object.entries(p.devices && typeof p.devices === "object" ? p.devices : {})) {
+      if (/^[0-9a-f]{64}$/.test(k)) devices[k] = { name: String(v?.name || "").slice(0, 60), addedAt: Number(v?.addedAt) || 0 };
+    }
+    config.pairing = { devices, enforce: p.enforce === true, useMachineAuth: p.useMachineAuth === true };
+  }
   config.clock = Number.isFinite(config.clock) ? config.clock : 0;
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])

@@ -96,6 +96,13 @@ function commandFromArgv(argv) {
     if (action === "history") return { cmd: "dotfiles.history", target: rest[0] || "" };
     if (action === "ai") return { cmd: "dotfiles.ai", mode: rest[0], agent: rest[1] };
   }
+  if (group === "pair") {
+    if (action === "add") return { cmd: "pair.add", npub: rest[0] || "", name: rest.slice(1).join(" ") };
+    if (action === "revoke") return { cmd: "pair.revoke", npub: rest[0] || "" };
+    if (action === "join") return { cmd: "pair.join", url: rest[0] || "", host: rest[1] || "" };
+    if (action === "enforce") return { cmd: "pair.enforce", on: rest[0] === "on" };
+    return { cmd: "pair.info" };
+  }
   if (group === "activity") {
     if (action === "undo") return { cmd: "activity.undo", index: Number(rest[0]) || 0 };
     return { cmd: "activity.list" };
@@ -216,4 +223,4 @@ socket.on("error", (error) => {
 setTimeout(() => {
   process.stderr.write("omarchy-nostr-sync: no answer from the daemon\n");
   process.exit(1);
-}, 15000);
+}, request.cmd === "pair.join" ? 135000 : 15000);

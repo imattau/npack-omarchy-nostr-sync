@@ -65,6 +65,7 @@ import { planDotfileApply } from "./dotmerge.mjs";
 import { aiResolve } from "./aiconflict.mjs";
 import { HybridClock, judgeStoreWrite } from "./hlc.mjs";
 import { Outbox } from "./outbox.mjs";
+import { buildPairEvent, openPairEvent, parseNpub, npubOf, PAIR_KIND } from "./pairing.mjs";
 import { RelayMirror, isMirrorUrl } from "./mirror.mjs";
 import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
 import {
@@ -292,7 +293,9 @@ export class SyncEngine {
   authEvent(challenge, url) {
     const space = this.space();
     if (!space || typeof challenge !== "string") return null;
-    return finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [["relay", String(url || "")], ["challenge", challenge]], content: "" }, space.nsec);
+    // Desktops paired by npub prove themselves with their own machine key, so a revoked npub loses relay access.
+    const key = this.config.pairing?.useMachineAuth ? this.config.machine.nsec : space.nsec;
+    return finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [["relay", String(url || "")], ["challenge", challenge]], content: "" }, key);
   }
 
   answerAuth(ws, challenge, url) {
@@ -300,6 +303,83 @@ export class SyncEngine {
     if (!ws || !event) return;
     ws.send(JSON.stringify(["AUTH", event]));
     if (ws === this.ws) setTimeout(() => this.subscribe(), 300);
+  }
+
+  // ------------------------------------------------------------ pairing by npub
+
+  pairInfo() {
+    return {
+      npub: npubOf(this.config.machine.pubkey),
+      enforce: this.config.pairing.enforce === true,
+      devices: Object.entries(this.config.pairing.devices).map(([pubkey, d]) => ({ npub: npubOf(pubkey), name: d.name, addedAt: d.addedAt })),
+    };
+  }
+
+  /** Host side: allow this npub and hand it the group identity, wrapped to it. */
+  pairAdd(npub, name = "") {
+    const pubkey = parseNpub(npub);
+    if (!pubkey) return { ok: false, error: "That is not a valid npub." };
+    if (pubkey === this.config.machine.pubkey) return { ok: false, error: "That is this desktop's own npub." };
+    const identity = findIdentity(this.config, this.config.defaultIdentity);
+    if (!identity) return { ok: false, error: "No group identity to share." };
+    if (!(this.ws && this.connected) && ![...this.mirrors.values()].some((m) => m.connected)) return { ok: false, error: "Not connected to a relay, so the wrap cannot be published." };
+    const event = buildPairEvent({ hostNsec: this.config.machine.nsec, devicePubkey: pubkey, identity, hostDevice: this.config.deviceName });
+    this.config.pairing.devices[pubkey] = { name: String(name || "new desktop").slice(0, 60), addedAt: Date.now() };
+    this.persist();
+    if (this.ws && this.connected) this.ws.send(JSON.stringify(["EVENT", event]));
+    for (const mirror of this.mirrors.values()) mirror.send(event);
+    this.changed();
+    return { ok: true, npub: npubOf(pubkey), host: npubOf(this.config.machine.pubkey) };
+  }
+
+  /**
+   * Cut a paired desktop off the relay. It keeps the group key it already has, so this stops
+   * relay access and future pairing, not decryption of ciphertext it can still reach elsewhere.
+   */
+  pairRevoke(npub) {
+    const pubkey = parseNpub(npub);
+    if (!pubkey || !this.config.pairing.devices[pubkey]) return { ok: false, error: "No paired desktop with that npub." };
+    delete this.config.pairing.devices[pubkey];
+    this.persist();
+    this.changed();
+    return { ok: true, enforce: this.config.pairing.enforce === true };
+  }
+
+  /** Joining side: wait for the host named by `hostNpub` to add our npub, then take the group identity. */
+  async pairJoin(url, hostNpub, timeoutMs = 120000) {
+    const hostPubkey = parseNpub(hostNpub);
+    if (!hostPubkey) return { ok: false, error: "That is not a valid host npub." };
+    if (!/^wss?:\/\/[^\s]{1,300}$/.test(String(url || ""))) return { ok: false, error: "Use the host relay's ws:// URL." };
+    const me = this.config.machine;
+    const ws = await connectWebSocket(url).catch((error) => { throw new Error(`could not reach ${url}: ${error.message}`); });
+    return await new Promise((resolve) => {
+      const done = (result) => { clearTimeout(timer); try { ws.close(1000, "paired"); } catch { /* closed */ } resolve(result); };
+      const timer = setTimeout(() => done({ ok: false, error: "Timed out: run `pair add` for this desktop's npub on the host, then try again." }), timeoutMs);
+      const subscribe = () => ws.send(JSON.stringify(["REQ", "pair", { kinds: [PAIR_KIND], authors: [hostPubkey], "#p": [me.pubkey] }]));
+      ws.on("message", (raw) => {
+        let message;
+        try { message = JSON.parse(raw); } catch { return; }
+        if (message[0] === "AUTH") {
+          // Not yet in the group: authenticate as ourselves, which the host allowed when it added our npub.
+          const event = finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [["relay", url], ["challenge", String(message[1])]], content: "" }, me.nsec);
+          ws.send(JSON.stringify(["AUTH", event]));
+          setTimeout(subscribe, 300);
+          return;
+        }
+        if (message[0] !== "EVENT") return;
+        const payload = openPairEvent({ event: eventFromFrame(message), myNsec: me.nsec, hostPubkey });
+        if (!payload) return;
+        const added = this.addIdentity({ nsec: payload.identity.nsec, label: payload.identity.label, makeDefault: false });
+        if (!added.ok && !/already/.test(added.error || "")) return done(added);
+        this.config.defaultIdentity = getPublicKey(payload.identity.nsec);
+        this.config.pairing.useMachineAuth = true;
+        this.persist();
+        this.setRelay({ mode: "join", url });
+        this.restart();
+        done({ ok: true, host: payload.device, npub: npubOf(me.pubkey) });
+      });
+      subscribe();
+    });
   }
 
   /** Bring the set of extra relays in line with config.relay.mirrors. */
