@@ -331,11 +331,27 @@ export class SyncEngine {
     if (!(this.ws && this.connected) && ![...this.mirrors.values()].some((m) => m.connected)) return { ok: false, error: "Not connected to a relay, so the wrap cannot be published." };
     const event = buildPairEvent({ hostNsec: this.config.machine.nsec, devicePubkey: pubkey, identity, hostDevice: this.config.deviceName });
     this.config.pairing.devices[pubkey] = { name: String(name || "new desktop").slice(0, 60), addedAt: Date.now() };
+    if (this.config.pairing.revoked) delete this.config.pairing.revoked[pubkey];
     this.persist();
     if (this.ws && this.connected) this.ws.send(JSON.stringify(["EVENT", event]));
     for (const mirror of this.mirrors.values()) mirror.send(event);
     this.changed();
     return { ok: true, npub: npubOf(pubkey), host: npubOf(this.config.machine.pubkey) };
+  }
+
+  /**
+   * A desktop that publishes a document we can decrypt holds the same group key, which is what
+   * "same npub" means, so it is paired automatically: no `pair add` / `pair join` needed.
+   * A desktop you revoked is never re-added.
+   */
+  autoPair(pubkey, device) {
+    if (!/^[0-9a-f]{64}$/.test(String(pubkey || ""))) return;
+    if (pubkey === this.config.machine.pubkey) return;
+    const pairing = this.config.pairing;
+    if (pairing.devices[pubkey] || pairing.revoked?.[pubkey]) return;
+    pairing.devices[pubkey] = { name: String(device || "desktop").slice(0, 60), addedAt: Date.now(), auto: true };
+    this.persist();
+    this.changed();
   }
 
   /**
@@ -346,6 +362,8 @@ export class SyncEngine {
     const pubkey = parseNpub(npub);
     if (!pubkey || !this.config.pairing.devices[pubkey]) return { ok: false, error: "No paired desktop with that npub." };
     delete this.config.pairing.devices[pubkey];
+    // Remember the revocation, or automatic pairing would add it straight back.
+    this.config.pairing.revoked = { ...(this.config.pairing.revoked || {}), [pubkey]: Date.now() };
     this.persist();
     this.changed();
     return { ok: true, enforce: this.config.pairing.enforce === true };
@@ -516,15 +534,21 @@ export class SyncEngine {
     if (!this.ws || !space) return;
     this.ws.send(JSON.stringify(["REQ", "sync", { kinds: [EVENT_KIND], "#p": [space.pubkey], limit: 5000 }]));
     // Desktops paired by npub also listen for key rotations from the host that paired them.
-    if (Object.keys(this.config.pairing.hosts || {}).length) {
-      this.ws.send(JSON.stringify(["REQ", "pairing", { kinds: [PAIR_KIND], authors: Object.keys(this.config.pairing.hosts), "#p": [this.config.machine.pubkey] }]));
+    const keyHolders = this.keyHolders();
+    if (keyHolders.length) {
+      this.ws.send(JSON.stringify(["REQ", "pairing", { kinds: [PAIR_KIND], authors: keyHolders, "#p": [this.config.machine.pubkey] }]));
     }
   }
 
   /** A host wrapped a (new) group identity to our npub: adopt it if that host is the one we paired with. */
+  /** Desktops whose key rotations we accept: hosts we joined, and desktops already paired (they hold the group key). */
+  keyHolders() {
+    return [...new Set([...Object.keys(this.config.pairing.hosts || {}), ...Object.keys(this.config.pairing.devices || {})])];
+  }
+
   handlePairWrap(event) {
     const hostPubkey = event.pubkey;
-    if (!this.config.pairing.hosts?.[hostPubkey]) return;
+    if (!this.keyHolders().includes(hostPubkey) || this.config.pairing.revoked?.[hostPubkey]) return;
     const payload = openPairEvent({ event, myNsec: this.config.machine.nsec, hostPubkey });
     if (!payload) return;
     const pubkey = getPublicKey(payload.identity.nsec);
@@ -621,6 +645,7 @@ export class SyncEngine {
       ? Math.min(Date.now(), Number(envelope.payload && envelope.payload.at) || updatedAt)
       : Date.now();
     this.notePeer(event.pubkey, envelope.device, presenceAt);
+    this.autoPair(event.pubkey, envelope.device);
 
     const previous = this.remote.get(docId);
     if (previous && previous.updatedAt >= updatedAt) return;

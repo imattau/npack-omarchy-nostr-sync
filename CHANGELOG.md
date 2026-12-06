@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- Pairing is automatic: a desktop that publishes something we can decrypt holds the same group key (same npub), so it is paired without `pair add` / `pair join`. A desktop you revoke stays revoked (it is not paired again), and key rotation reaches every paired desktop. `pair add` / `pair join` remain for bringing in a desktop that does not have the group key yet. e2e: `test/e2e-autopair.sh`.
+
 ## 0.8.8
 
 - Simpler panel: the sidebar shows Dashboard, Sessions and Desktops. Compose Note, Identity Vault, Mesh & Relays and Shared Store sit behind a "More" button.

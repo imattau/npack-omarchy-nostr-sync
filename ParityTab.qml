@@ -236,7 +236,7 @@ Rectangle {
       PlainText {
         width: parent.width
         wrapMode: Text.WordWrap
-        text: "Add another desktop by its npub (run `omarchy-nostr-sync pair` there). The group key is sent to it, encrypted to that npub. This desktop's npub:"
+        text: "Desktops on the same npub pair themselves; nothing to do. Add by npub only to bring in a desktop that does not have the group key yet (run `omarchy-nostr-sync pair` there). This desktop's npub:"
         color: root.muted
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
