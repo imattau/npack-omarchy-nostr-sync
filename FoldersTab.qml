@@ -189,11 +189,12 @@ Rectangle {
         spacing: Style.space(8)
 
         Row {
+          id: addRow
           width: parent.width
           spacing: Style.space(8)
 
           Controls.TextField {
-            width: Math.max(Style.space(160), parent.width - Style.space(410))
+            width: Math.max(Style.space(160), addRow.width - browseButton.width - nameField.width - addButton.width - Style.space(24))
             placeholderText: "~/Work/project"
             text: tab.pathDraft
             onTextChanged: tab.pathDraft = text
@@ -201,12 +202,14 @@ Rectangle {
           }
 
           Button {
+            id: browseButton
             text: "Browse…"
             bordered: true
             onClicked: picker.open()
           }
 
           Controls.TextField {
+            id: nameField
             width: Style.space(130)
             placeholderText: "Name (optional)"
             text: tab.nameDraft
@@ -215,6 +218,7 @@ Rectangle {
           }
 
           Button {
+            id: addButton
             text: "Add folder"
             bordered: true
             foreground: root.cyan
@@ -506,32 +510,41 @@ Rectangle {
             width: parent.width
             spacing: Style.space(6)
 
-            Button {
-              text: "Excludes (" + ((modelData.excludes || []).length) + ")"
-              bordered: true
-              onClicked: {
-                card.excludesDraft = (modelData.excludes || []).join(", ")
-                card.editingExcludes = !card.editingExcludes
+            Row {
+              id: folderActions
+              spacing: Style.space(6)
+
+              Button {
+                text: "Excludes (" + ((modelData.excludes || []).length) + ")"
+                bordered: true
+                onClicked: {
+                  card.excludesDraft = (modelData.excludes || []).join(", ")
+                  card.editingExcludes = !card.editingExcludes
+                }
+              }
+
+              Button {
+                text: "Open"
+                bordered: true
+                onClicked: root.request("folder.open", { folderId: modelData.id })
+              }
+
+              Button {
+                visible: card.status.exists === false && modelData.mode !== "push"
+                text: "Create & pull"
+                bordered: true
+                foreground: root.cyan
+                onClicked: root.request("folder.create", { folderId: modelData.id })
               }
             }
 
-            Button {
-              text: "Open"
-              bordered: true
-              onClicked: root.request("folder.open", { folderId: modelData.id })
+            Item {
+              width: Math.max(0, parent.width - folderActions.width - removeFolderButton.width - Style.space(12))
+              height: 1
             }
 
             Button {
-              visible: card.status.exists === false && modelData.mode !== "push"
-              text: "Create & pull"
-              bordered: true
-              foreground: root.cyan
-              onClicked: root.request("folder.create", { folderId: modelData.id })
-            }
-
-            Item { width: Math.max(0, parent.width - Style.space(330)); height: 1 }
-
-            Button {
+              id: removeFolderButton
               text: card.confirmRemove ? "Confirm remove" : "Remove"
               bordered: true
               foreground: card.confirmRemove ? root.urgent : root.muted

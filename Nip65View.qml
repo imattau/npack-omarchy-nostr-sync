@@ -145,27 +145,30 @@ Rectangle {
     }
 
     Row {
+      id: nip65AddRow
       width: parent.width
       spacing: Style.space(8)
 
       TextField {
-        width: Math.max(Style.space(180), parent.width - Style.space(220))
+        width: Math.max(Style.space(160), nip65AddRow.width - readDraftButton.width - writeDraftButton.width - addRelayDraftButton.width - Style.space(24))
         placeholderText: "wss://relay.damus.io"
         text: root.nip65UrlDraft
         onTextChanged: root.nip65UrlDraft = text
         onAccepted: root.addNip65Relay()
       }
       Button {
+        id: readDraftButton
         text: root.nip65ReadDraft ? "R: On" : "R: Off"
         bordered: true
         onClicked: root.nip65ReadDraft = !root.nip65ReadDraft
       }
       Button {
+        id: writeDraftButton
         text: root.nip65WriteDraft ? "W: On" : "W: Off"
         bordered: true
         onClicked: root.nip65WriteDraft = !root.nip65WriteDraft
       }
-      Button { text: "+ Add"; bordered: true; onClicked: root.addNip65Relay() }
+      Button { id: addRelayDraftButton; text: "+ Add"; bordered: true; onClicked: root.addNip65Relay() }
     }
 
     Row {

@@ -469,10 +469,12 @@ Row {
           model: root.peerList
 
           delegate: Row {
+            id: peerRow
             width: parent.width
             spacing: Style.space(8)
 
             PlainText {
+              id: peerIcon
               text: "󰌢"
               color: modelData.online ? root.cyan : root.faint
               font.family: Style.font.family
@@ -481,7 +483,7 @@ Row {
             }
 
             PlainText {
-              width: parent.width - Style.space(90)
+              width: Math.max(0, peerRow.width - peerIcon.width - peerState.width - Style.space(24))
               text: String(modelData.deviceName || modelData.name || "Desktop")
               color: root.fg
               font.family: Style.font.family
@@ -491,6 +493,7 @@ Row {
             }
 
             Row {
+              id: peerState
               spacing: Style.space(4)
               anchors.verticalCenter: parent.verticalCenter
 
@@ -546,10 +549,12 @@ Row {
           ]
 
           delegate: Row {
+            id: syncRow
             width: parent.width
             spacing: Style.space(8)
 
             PlainText {
+              id: syncIcon
               text: modelData.icon
               color: modelData.enabled ? root.cyan : root.muted
               font.family: Style.font.family
@@ -558,15 +563,17 @@ Row {
             }
 
             PlainText {
-              width: parent.width - Style.space(90)
+              width: Math.max(0, syncRow.width - syncIcon.width - syncState.width - syncToggle.width - Style.space(24))
               text: modelData.label
               color: root.fg
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
               anchors.verticalCenter: parent.verticalCenter
             }
 
             PlainText {
+              id: syncState
               text: modelData.enabled ? "On" : "Off"
               color: modelData.enabled ? root.emerald : root.faint
               font.family: Style.font.family
@@ -576,6 +583,7 @@ Row {
 
             // Toggle pill
             Rectangle {
+              id: syncToggle
               width: Style.space(34)
               height: Style.space(18)
               radius: Style.space(9)

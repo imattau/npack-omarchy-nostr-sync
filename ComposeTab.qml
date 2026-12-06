@@ -105,6 +105,7 @@ Rectangle {
     }
 
     Row {
+      id: composeTools
       width: parent.width
       spacing: Style.space(8)
 
@@ -115,18 +116,19 @@ Rectangle {
         onTextChanged: root.tagDraft = text
         onAccepted: root.addTag()
       }
-      Button { text: "+ Tag"; bordered: true; onClicked: root.addTag() }
+      Button { id: addTagButton; text: "+ Tag"; bordered: true; onClicked: root.addTag() }
 
       TextField {
-        width: Math.max(Style.space(180), parent.width - Style.space(450))
+        width: Math.max(Style.space(160), composeTools.width - Style.space(200) - addTagButton.width - addRelayButton.width - publishButton.width - Style.space(32))
         placeholderText: "wss://relay.example.com"
         text: root.customRelayDraft
         onTextChanged: root.customRelayDraft = text
         onAccepted: root.addExtraRelay()
       }
-      Button { text: "+ Relay"; bordered: true; onClicked: root.addExtraRelay() }
+      Button { id: addRelayButton; text: "+ Relay"; bordered: true; onClicked: root.addExtraRelay() }
 
       Rectangle {
+        id: publishButton
         width: Style.space(120)
         height: Style.space(34)
         radius: Style.space(8)

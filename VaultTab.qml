@@ -63,7 +63,7 @@ Rectangle {
           spacing: Style.space(10)
 
           Column {
-            width: Math.max(Style.space(180), parent.width - Style.space(330))
+            width: Math.max(Style.space(180), idRow.width - idActions.width - Style.space(10))
             spacing: Style.space(2)
             anchors.verticalCenter: parent.verticalCenter
 
@@ -106,6 +106,7 @@ Rectangle {
           }
 
           Row {
+            id: idActions
             spacing: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
 

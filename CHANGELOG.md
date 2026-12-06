@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.3
+
+- Fix: the Publish Note button in Compose no longer hangs off the card edge; the relay field shrinks to make room for it.
+- Fix: on the Synced Folders tab, the Remove button stayed inside the card when Create & pull was shown, and the Add folder fields size against their real buttons.
+- Fix: identity rows in the vault keep every action button (Post as, Relays, Set Sync, Rename, Delete) inside the card when more than one identity exists.
+- Fix: NIP-65 relay input and the Dashboard peer/sharing rows size against their real trailing controls.
+
 ## 0.10.2
 
 - Fix: a config created before Synced Folders existed loaded without a `sync.folders` value, so adding a folder failed with "Folder sync is turned off." Migration now defaults `folders` to on, like the other sharing options.
