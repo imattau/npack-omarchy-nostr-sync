@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.8
+
+- Simpler panel: the sidebar shows Dashboard, Sessions and Desktops. Compose Note, Identity Vault, Mesh & Relays and Shared Store sit behind a "More" button.
+- The "Parity, Pairing & Conflicts" tab is now "Desktops". It shows what is missing here and the clipboard switches. Conflicts appear only when there is one. Pairing, revoke and key rotation sit behind "Advanced: pairing & access".
+
 ## 0.8.7
 
 - Install plan skips a package that conflicts with one already installed on this desktop (for example `chatgpt-bin` vs the ChatGPT desktop app, which both provide `chatgpt`), and says why, instead of failing the install.
