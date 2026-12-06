@@ -79,17 +79,30 @@ Not built yet:
 - [x] Window floating/size captured (informational; not re-applied).
 - [ ] ncc-browser tabs: not built.
 
-## Phase 1b: optional git transport for repo state (ngit / NIP-34)
+## Phase 1b: git transport for repo state (ngit / NIP-34) — folder sync
 
-Research note, not built. ngit = git over Nostr (NIP-34, draft): repo state in
-Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
-- [ ] If `ngit`/`git-remote-nostr` is present and the repo has a `nostr://`
-      remote: session push commits WIP (incl. untracked) to
-      `refs/heads/wip/<device>` and pushes it; resume fetches and applies.
-      No 8 MB cap, real history, works off-LAN. Fall back to the Blossom
-      handoff otherwise.
-- Constraints: repos are public by default, so never for the vault/sessions/
-  drops; NIP-34 is a draft; adds a Rust binary and third-party Grasp servers.
+Built (0.10.0). `daemon/folders.mjs`, `daemon/foldersync.mjs`, `daemon/grasp.mjs`,
+`FoldersTab.qml`. The Synced Folders tab selects folders; each folder is a git
+work tree whose WIP snapshots go to `refs/heads/nostr-sync/<device>` on a local
+GRASP server and whose peers are merged back when the work tree is clean.
+- [x] Folder list synced as encrypted `folder:<id>` documents; two-way, push or
+      pull per folder; auto sync; excludes; per-desktop opt-in; conflicts with
+      Keep mine / Use theirs / Try again.
+- [x] Local GRASP-01 core on the relay port (with NIP-98 access): NIP-11,
+      git smart HTTP via `git http-backend`, repository creation from folder
+      documents or signed announcements, HEAD from repository state. No extra
+      port/firewall rule.
+- [x] NIP-34 announcement (30617) and state (30618) events published to the LAN
+      relay; the git server is private to paired desktops.
+- [x] Tests: `test/folders.test.mjs`, `test/foldersync.test.mjs` (real GRASP,
+      push/fetch/auth, conflict abort and resolution), `test/e2e-folders.sh`
+      (two real daemons).
+- [ ] Public/extra GRASP servers are not wired up; the local server is the only
+      one. Announcements stay on the LAN relay.
+- [ ] Real two-desktop hardware run not done; tests use two configs on one host.
+- Constraints kept: git data is NIP-98 authenticated but not NIP-44 encrypted;
+      it is plain HTTP on the LAN. Paths are home-relative and identical on every
+      desktop. The first snapshot of a non-git folder is committed to its branch.
 
 ## Phase 2: Machine parity
 
@@ -151,6 +164,7 @@ Built and tested: everything above marked [x]. Panel: Sessions tab, "Parity, Pai
 Deliberately not built:
 - Omarchy menu entry (a documented hotkey instead; the plugin does not edit bindings).
 - ncc-browser tab transfer (needs a tab API this plugin does not have).
-- ngit transport (research only; repos are public by default, NIP-34 is a draft).
+- Public/extra GRASP servers for Synced Folders (the local GRASP is the only git
+  server; announcements stay on the LAN relay).
 
 Known limits: QML click handlers and visuals were never exercised by a person; real resume and real installs were never run on hardware; the cross-desktop flows were tested with fake desktops on one machine, not across two real ones; npack must ship `packaging/` for atomic activation to survive `npack update`.

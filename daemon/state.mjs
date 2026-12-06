@@ -37,6 +37,8 @@ export function paths() {
     snapshots: join(stateDir(), "snapshots"),
     history: join(stateDir(), "history"),
     outbox: join(stateDir(), "outbox.json"),
+    folders: join(stateDir(), "folders.json"),
+    grasp: join(stateDir(), "grasp"),
     drops: join(stateDir(), "drops"),
     log: join(stateDir(), "daemon.log"),
   };
@@ -132,6 +134,7 @@ export function defaultConfig() {
       blossom: true,
       session: true,
       inventory: true,
+      folders: true,
       applyLook: true,
       applyAgents: true,
       applyAiConfigs: true,
@@ -158,6 +161,7 @@ export function defaultConfig() {
     handoff: { history: [] },
     session: { devices: {}, autoPush: true, autoPushV2: true, lastResumedAt: 0 },
     inventory: { devices: {} },
+    folders: [],
     nip65: {},
     store: {},
     createdAt: Date.now(),
@@ -235,6 +239,11 @@ export function migrateConfig(input) {
   config.handoff = { history: [], ...(config.handoff || {}) };
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
   config.session = { devices: {}, autoPush: true, lastResumedAt: 0, ...(config.session || {}) };
+  // Folder entries are validated by daemon/folders.mjs before use; keep only
+  // the shape here so an old config or a malformed synced document cannot
+  // crash startup.
+  if (!Array.isArray(config.folders)) config.folders = [];
+  config.folders = config.folders.filter((entry) => entry && typeof entry === "object" && typeof entry.id === "string" && !entry.deleted);
   // Sessions now follow the group automatically. Configs from before that carried an explicit false that was only
   // the old default, so switch them over once; after that the user's choice is respected.
   if (config.session.autoPushV2 !== true) { config.session.autoPush = true; config.session.autoPushV2 = true; }

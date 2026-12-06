@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- Synced Folders: a new panel tab and `folders` commands carry chosen folders between desktops as git snapshots. Two-way, push-only or pull-only per folder; auto sync; exclude patterns; per-desktop opt-in; visible conflicts with Keep mine / Use theirs / Try again.
+- A local GRASP-01 git server (with NIP-98 access) now runs beside the LAN relay on the same port. It serves `git http-backend` at `/<npub>/<identifier>.git`, requires NIP-98 from a paired desktop, creates repositories from folder documents or signed NIP-34 announcements, and sets HEAD from repository state. Folder announcements and state events are published to the LAN relay; no public GRASP is contacted.
+- Git work is done without touching the user's branch, index or staged state: snapshots are built in a temporary index and written to `refs/heads/nostr-sync/<device>-<id>`, then pushed. Pulls merge peers only when the tracked work tree is clean and no untracked file would be overwritten. A conflicting merge is aborted and recorded, so nothing is left half-merged.
+- Tests: `daemon/test/folders.test.mjs` (path safety, excludes, snapshot isolation, git smart HTTP push/fetch/auth, conflict abort), `foldersync.test.mjs` (two desktops exchange a folder through a real GRASP and resolve a conflict), and `test/e2e-folders.sh` (two real daemons: folder document, initial pull, push, pull, conflict and resolution).
+
 ## 0.9.3
 
 - A terminal running a program the capture does not recognise (for example an agent CLI under the `org.omarchy.agent` window) is now recorded as a plain terminal in its working directory, so resume reopens it instead of skipping it as "not a terminal".

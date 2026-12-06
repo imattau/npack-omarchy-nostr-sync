@@ -138,7 +138,7 @@ export class Relay {
     }
 
     this.scheduleSave();
-    this.onChange();
+    this.onChange(event);
     return true;
   }
 

@@ -148,6 +148,31 @@ function commandFromArgv(argv) {
     }
     return { cmd: "session.list" };
   }
+  if (group === "folders" || group === "folder") {
+    if (action === "add") {
+      const flags = rest.filter((a) => a.startsWith("--"));
+      const path = rest.find((a) => !a.startsWith("--")) || "";
+      const nameIndex = rest.indexOf("--name");
+      return { cmd: "folder.add", path, name: nameIndex >= 0 ? rest.slice(nameIndex + 1).join(" ") : "" };
+    }
+    if (action === "sync") return { cmd: "folder.sync", folderId: rest[0] || "" };
+    if (action === "create") return { cmd: "folder.create", folderId: rest[0] || "" };
+    if (action === "open") return { cmd: "folder.open", folderId: rest[0] || "" };
+    if (action === "remove" || action === "rm") return { cmd: "folder.remove", folderId: rest[0] || "" };
+    if (action === "resolve") return { cmd: "folder.resolve", folderId: rest[0] || "", action: rest[1] || "", ref: rest[2] || "" };
+    if (action === "update") {
+      const payload = { cmd: "folder.update", folderId: rest[0] || "" };
+      for (let i = 1; i < rest.length; i++) {
+        const flag = rest[i];
+        if (flag === "--mode") payload.mode = rest[++i] || "";
+        else if (flag === "--auto") payload.auto = (rest[++i] || "") === "on";
+        else if (flag === "--exclude") payload.excludes = String(rest[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+        else if (flag === "--devices") payload.devices = String(rest[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+      }
+      return payload;
+    }
+    return { cmd: "folder.list" };
+  }
   if (group === "handoff") {
     if (action === "push") return { cmd: "handoff.push", repoPath: rest[0] || process.cwd(), note: rest.slice(1).join(" ") };
     if (action === "pull") return { cmd: "handoff.pull", handoffId: rest[0] || "", repoPath: rest[1] || process.cwd() };
@@ -228,4 +253,4 @@ socket.on("error", (error) => {
 setTimeout(() => {
   process.stderr.write("omarchy-nostr-sync: no answer from the daemon\n");
   process.exit(1);
-}, request.cmd === "pair.join" ? 135000 : 15000);
+}, request.cmd === "pair.join" ? 135000 : ["folder.sync", "folder.create", "folder.resolve"].includes(request.cmd) ? 120000 : 15000);

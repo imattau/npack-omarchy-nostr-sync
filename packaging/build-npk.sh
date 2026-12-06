@@ -31,6 +31,7 @@ install -m 0644 \
   "$repo_root/manifest.json" \
   "$repo_root/BarWidget.qml" \
   "$repo_root/SyncPopup.qml" \
+  "$repo_root/FoldersTab.qml" \
   "$repo_root/Service.qml" \
   "$repo_root/PlainText.qml" \
   "$repo_root/LICENSE" \
@@ -61,7 +62,7 @@ jq -n \
     runtime_requires:[],provides:[],
     post_install:[{action:"run-script",path:"share/npack-omarchy-nostr-sync/post-install.sh"}],
     app:{summary:"Encrypted sync between Omarchy desktops over a private LAN Nostr relay",
-      description:"An Omarchy bar widget and service that links desktops over a private Nostr relay on the local network. One desktop hosts the relay; others find it with mDNS. Desktops that already hold the same sync identity join automatically when Auto-connect is enabled. Syncs an encrypted identity vault, theme/font/wallpaper, agent identities, and a generic namespaced key/value store. All documents are NIP-44 encrypted end to end. Requires npack 0.13.0 or newer. Install with npack --user and allow post-install-script to add and enable the widget automatically. A system install or a pre-existing unmanaged copy needs npack-omarchy-nostr-sync-activate.",
+      description:"An Omarchy bar widget and service that links desktops over a private Nostr relay on the local network. One desktop hosts the relay; others find it with mDNS. Desktops that already hold the same sync identity join automatically when Auto-connect is enabled. Syncs an encrypted identity vault, theme/font/wallpaper, agent identities, session handoff, synced folders through a local GRASP git server, machine parity, and a generic namespaced key/value store. Documents are NIP-44 encrypted end to end (NIP-34 folder announcements are plaintext on the LAN relay). Requires npack 0.13.0 or newer. Install with npack --user and allow post-install-script to add and enable the widget automatically. A system install or a pre-existing unmanaged copy needs npack-omarchy-nostr-sync-activate.",
       homepage:"https://github.com/imattau/npack-omarchy-nostr-sync",license:"MIT",
       categories:["Omarchy-Plugins","Network","Security"],
       icon:"share/icons/hicolor/scalable/apps/npack-omarchy-nostr-sync.svg",

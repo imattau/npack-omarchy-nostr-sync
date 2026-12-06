@@ -49,6 +49,7 @@ import {
 } from "./ai-configs.mjs";
 import { captureSession, planResume, resumeSession, repoIsClean, fromPortablePath, claudeProjectDirName, SESSION_VERSION } from "./session.mjs";
 import { captureGitHandoff, applyGitHandoff, MAX_HANDOFF_HISTORY } from "./handoff.mjs";
+import { sanitizeFolderEntry, newFolder, FOLDER_MODES } from "./folders.mjs";
 import {
   captureCustomTheme,
   applyCustomTheme,
@@ -138,6 +139,8 @@ export class SyncEngine {
     this.handoffDocsCache = new Map();
     this.sessionDocsCache = new Map();
     this.inventoryDocsCache = new Map();
+    this.folderDocsCache = new Map();
+    this.onFolderChange = null; // set by the daemon: create the git repo, resync
     this.mirrors = new Map();
     this.clipboardApply = null; // set by the daemon: writes text to the local clipboard
     this.lastClipboard = "";
@@ -908,6 +911,32 @@ export class SyncEngine {
           if (!this.isSelf(payload)) this.onSessionReceived?.(payload);
         }
       }
+    } else if (docId.startsWith("folder:")) {
+      if (this.config.sync.folders && payload && typeof payload === "object") {
+        const entry = sanitizeFolderEntry(payload, {
+          homeDir: homeDir(),
+          groupPubkey: this.config.defaultIdentity,
+          npub: encodeNpub(this.config.defaultIdentity),
+        });
+        if (entry && entry.id === docId.slice("folder:".length)) {
+          const list = Array.isArray(this.config.folders) ? this.config.folders : [];
+          const index = list.findIndex((item) => item && item.id === entry.id);
+          const prev = index >= 0 ? list[index] : null;
+          if (!prev || Number(entry.updatedAt) > Number(prev.updatedAt || 0)) {
+            this.folderDocsCache.set(docId, { payload: entry, updatedAt });
+            if (entry.deleted) {
+              if (index >= 0) list.splice(index, 1);
+            } else if (index >= 0) {
+              list[index] = entry;
+            } else {
+              list.push(entry);
+            }
+            this.config.folders = list;
+            needsSave = true;
+            this.onFolderChange?.(entry);
+          }
+        }
+      }
     } else if (docId.startsWith("handoff:")) {
       if (payload && typeof payload === "object" && payload.id) {
         this.handoffDocsCache.set(docId, { payload, updatedAt });
@@ -1116,6 +1145,15 @@ export class SyncEngine {
     }
     if (this.config.sync.inventory) {
       for (const [docId, entry] of this.inventoryDocsCache) docs.set(docId, entry);
+    }
+    if (this.config.sync.folders) {
+      for (const folder of this.config.folders || []) {
+        if (!folder || !folder.id || folder.deleted) continue;
+        docs.set(`folder:${folder.id}`, { payload: folder, updatedAt: Number(folder.updatedAt) || 1 });
+      }
+      for (const [docId, entry] of this.folderDocsCache) {
+        if (entry?.payload?.deleted) docs.set(docId, entry);
+      }
     }
     return docs;
   }
@@ -2403,6 +2441,97 @@ export class SyncEngine {
     return { ok: launched, from: res.from, confirmed: true, launched, plan, error: launched ? undefined : "Could not open a terminal." };
   }
 
+  // ------------------------------------------------------------- folders
+
+  /** Repos are identified by the group identity; the path is per-desktop and portable. */
+  folderIdentity() {
+    const pubkey = this.config.defaultIdentity;
+    return { groupPubkey: pubkey, npub: encodeNpub(pubkey) };
+  }
+
+  listFolders() {
+    return (this.config.folders || []).filter((folder) => folder && !folder.deleted);
+  }
+
+  addFolder({ path, name = "" } = {}) {
+    if (!this.config.sync.folders) return { ok: false, error: "Folder sync is turned off." };
+    const identity = this.folderIdentity();
+    const entry = newFolder({ path, name }, { homeDir: homeDir(), ...identity });
+    if (!entry) return { ok: false, error: "Choose a folder under your home directory." };
+    if (this.listFolders().some((folder) => folder.path === entry.path)) {
+      return { ok: false, error: "That folder is already synced." };
+    }
+    this.config.folders = [...this.listFolders(), entry];
+    this.folderDoc(entry);
+    return { ok: true, folder: entry };
+  }
+
+  updateFolder(patch = {}) {
+    const id = String(patch.id || "");
+    const index = (this.config.folders || []).findIndex((folder) => folder && folder.id === id);
+    if (index === -1) return { ok: false, error: "No such folder." };
+    if (patch.mode !== undefined && !FOLDER_MODES.includes(patch.mode)) {
+      return { ok: false, error: "Mode must be two-way, push or pull." };
+    }
+    const prev = this.config.folders[index];
+    const next = {
+      ...prev,
+      name: patch.name !== undefined ? patch.name : prev.name,
+      mode: patch.mode !== undefined ? patch.mode : prev.mode,
+      auto: patch.auto !== undefined ? patch.auto === true : prev.auto,
+      excludes: patch.excludes !== undefined ? patch.excludes : prev.excludes,
+      devices: patch.devices !== undefined ? patch.devices : prev.devices,
+      updatedAt: Date.now(),
+    };
+    const entry = sanitizeFolderEntry(next, { homeDir: homeDir(), ...this.folderIdentity() });
+    if (!entry) return { ok: false, error: "That folder setting is not valid." };
+    if (Array.isArray(patch.devices) && patch.devices.length > 0 && entry.devices.length !== patch.devices.length) {
+      return { ok: false, error: "One or more desktops in that list are not known on this desktop." };
+    }
+    this.config.folders[index] = entry;
+    this.folderDoc(entry);
+    return { ok: true, folder: entry };
+  }
+
+  removeFolder(id) {
+    const index = (this.config.folders || []).findIndex((folder) => folder && folder.id === id);
+    if (index === -1) return { ok: false, error: "No such folder." };
+    const tombstone = { ...this.config.folders[index], deleted: true, updatedAt: Date.now() };
+    this.config.folders.splice(index, 1);
+    this.persist();
+    this.folderDocsCache.set(`folder:${tombstone.id}`, { payload: tombstone, updatedAt: tombstone.updatedAt });
+    this.publishNow(`folder:${tombstone.id}`, tombstone, tombstone.updatedAt);
+    this.onFolderChange?.(tombstone);
+    this.changed();
+    return { ok: true };
+  }
+
+  folderDoc(entry) {
+    const stamp = Number(entry.updatedAt) || Date.now();
+    this.folderDocsCache.set(`folder:${entry.id}`, { payload: entry, updatedAt: stamp });
+    this.persist();
+    this.publishNow(`folder:${entry.id}`, entry, stamp);
+    this.onFolderChange?.(entry);
+    this.changed();
+    return { ok: true };
+  }
+
+  /** Publish a pre-signed NIP-34 event (repository announcement or state). */
+  publishRaw(event, { mirrors = false } = {}) {
+    if (!event || typeof event !== "object") return false;
+    let delivered = false;
+    if (this.ws && this.connected) {
+      this.ws.send(JSON.stringify(["EVENT", event]));
+      delivered = true;
+    }
+    if (mirrors) {
+      for (const mirror of this.mirrors.values()) {
+        if (typeof mirror.send === "function" && mirror.send(event)) delivered = true;
+      }
+    }
+    return delivered;
+  }
+
   /** Sessions known to this desktop, newest first; the local device is flagged. */
   listSessions() {
     const all = Object.values(this.config.session.devices);
@@ -2642,6 +2771,7 @@ export class SyncEngine {
         mcpConfigs: this.config.sync.mcpConfigs,
         dotfiles: this.config.sync.dotfiles,
         drop: this.config.sync.drop,
+        folders: this.config.sync.folders,
         store: this.config.sync.store,
         blossom: this.config.sync.blossom,
         applyLook: this.config.sync.applyLook,
@@ -2725,6 +2855,7 @@ function categoryFor(docId) {
   if (docId.startsWith("store:")) return "store";
   if (docId.startsWith("presence:")) return "presence";
   if (docId.startsWith("session:")) return "session";
+  if (docId.startsWith("folder:")) return "folders";
   if (docId.startsWith("inventory:")) return "inventory";
   if (docId.startsWith("clipboard:")) return "clipboard";
   return "identities";

@@ -72,7 +72,7 @@ Item {
 
   property string view: "main"           // main | add | invite | join | rename
   property bool showMore: false
-  property string activeTab: "dashboard" // dashboard | compose | vault | sessions | parity | mesh | store
+  property string activeTab: "dashboard" // dashboard | folders | compose | vault | sessions | parity | mesh | store
   property string localError: ""
   property string copiedKey: ""
   property string confirmDelete: ""
@@ -646,6 +646,7 @@ Item {
                   var items = [
                     { id: "dashboard", icon: "󰕮", label: "Dashboard" },
                     { id: "sessions",  icon: "󰍹", label: "Sessions" },
+                    { id: "folders",   icon: "󰉋", label: "Synced Folders" },
                     { id: "parity",    icon: "󰏗", label: "Desktops" }
                   ]
                   if (root.showMore) items = items.concat([
@@ -1175,6 +1176,12 @@ Item {
               // ======================================= TAB: SESSIONS
               SessionsTab {
                 visible: root.view === "main" && root.activeTab === "sessions"
+                root: root
+              }
+
+              // ====================================== TAB: SYNCED FOLDERS
+              FoldersTab {
+                visible: root.view === "main" && root.activeTab === "folders"
                 root: root
               }
 

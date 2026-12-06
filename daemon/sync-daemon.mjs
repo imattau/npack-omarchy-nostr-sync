@@ -7,8 +7,9 @@
 // and exits with the shell.
 
 import net from "node:net";
+import { execFile } from "node:child_process";
 import { unlink, chmod, stat, rename, appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, basename } from "node:path";
+import { dirname, basename, join } from "node:path";
 import { networkInterfaces, hostname } from "node:os";
 
 import {
@@ -46,6 +47,9 @@ import { ClipboardWatcher, writeClipboard } from "./clipboard.mjs";
 import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
+import { Grasp } from "./grasp.mjs";
+import { FolderSync } from "./foldersync.mjs";
+import { folderRepoUrl } from "./folders.mjs";
 
 const paths = dataPaths();
 const SOCKET = process.env.OMARCHY_SYNC_SOCKET || socketPath();
@@ -57,6 +61,10 @@ let engine = null;
 let discovery = null;
 let relay = null;
 let blossom = null;
+let grasp = null;
+let folderSync = null;
+let folderTimer = null;
+let folderSyncTimer = null;
 let relayHandle = null;
 let control = null;
 let shuttingDown = false;
@@ -211,6 +219,169 @@ function lanAddress() {
   return "127.0.0.1";
 }
 
+// --------------------------------------------------------------- folder sync
+
+function graspBaseUrl() {
+  if (relayHandle) return `http://${lanAddress()}:${relayHandle.port}`;
+  const relayUrl = engine ? engine.relayUrl() : "";
+  try {
+    const parsed = new URL(relayUrl);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return "";
+    parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+    parsed.pathname = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function graspAllowedPubkeys() {
+  // The same trust domain as the relay: this machine and paired desktops,
+  // plus the group identity while relay enforcement is off. A revoked desktop
+  // is removed from pairing.devices, so it loses git access with its relay
+  // access.
+  const set = new Set();
+  if (config.machine?.pubkey) set.add(config.machine.pubkey);
+  for (const id of Object.keys(config.pairing?.devices || {})) set.add(id);
+  if (config.pairing?.enforce !== true) {
+    if (config.defaultIdentity) set.add(config.defaultIdentity);
+    for (const identity of config.identities || []) if (identity?.pubkey) set.add(identity.pubkey);
+  }
+  return set;
+}
+
+function lookupGraspFolder(owner, identifier) {
+  return (config.folders || []).find((folder) => folder && !folder.deleted
+    && folder.repo && folder.repo.npub === owner && folder.repo.identifier === identifier) || null;
+}
+
+async function ensureGraspRepo(folder) {
+  if (!grasp || !relayHandle || !folder?.repo?.npub || !folder.repo.identifier) return false;
+  if (!lookupGraspFolder(folder.repo.npub, folder.repo.identifier)) return false;
+  await grasp.ensureRepo(folder.repo.npub, folder.repo.identifier);
+  return true;
+}
+
+function graspSecret() {
+  const identity = findIdentity(config, config.defaultIdentity);
+  return identity && typeof identity.nsec === "string" ? identity.nsec : "";
+}
+
+function folderRelayUrl() {
+  const base = graspBaseUrl();
+  return base ? base.replace(/^http/i, "ws") : "";
+}
+
+async function announceFolder(folder) {
+  if (!folder || folder.deleted || !relayHandle || !engine) return;
+  const secret = graspSecret();
+  if (!secret || !folder.repo?.npub || !folder.repo?.identifier) return;
+  const base = graspBaseUrl();
+  const clone = folderRepoUrl(base, folder.repo.npub, folder.repo.identifier);
+  const relayUrl = folderRelayUrl();
+  if (!clone || !relayUrl) return;
+  const event = finalizeEvent({
+    kind: 30617,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ["d", folder.repo.identifier],
+      ["name", String(folder.name || "Folder").slice(0, 80)],
+      ["description", "Folder synced by Omarchy Nostr Sync"],
+      ["clone", clone],
+      ["relays", relayUrl],
+      ["maintainers", folder.repo.owner],
+      ["owner", folder.repo.npub],
+      ["private", "true"],
+      ["t", "nostr-sync"],
+    ],
+    content: "",
+  }, secret);
+  engine.publishRaw(event);
+  await grasp.observeEvent(event).catch((error) => log(`grasp announcement: ${error.message}`));
+}
+
+async function publishFolderState(folder) {
+  if (!folder || folder.deleted || !relayHandle || !engine || !folder.repo?.npub || !folder.repo?.identifier) return;
+  const secret = graspSecret();
+  if (!secret) return;
+  const dir = join(paths.grasp, folder.repo.npub, `${folder.repo.identifier}.git`);
+  const refs = await new Promise((resolve) => {
+    execFile("git", ["--git-dir", dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"], { timeout: 10000 }, (error, stdout) => {
+      resolve(error ? "" : String(stdout || ""));
+    });
+  });
+  const tags = [["d", folder.repo.identifier]];
+  for (const line of refs.split(/\r?\n/)) {
+    const [ref, commit] = line.trim().split(/\s+/);
+    if (ref && /^refs\/(heads|tags)\//.test(ref) && /^[0-9a-f]{40,64}$/.test(commit || "")) tags.push([ref, commit]);
+  }
+  const head = await new Promise((resolve) => {
+    execFile("git", ["--git-dir", dir, "symbolic-ref", "-q", "HEAD"], { timeout: 5000 }, (error, stdout) => {
+      resolve(error ? "" : String(stdout || "").trim());
+    });
+  });
+  if (head) tags.push(["HEAD", `ref: ${head}`]);
+  tags.push(["owner", folder.repo.npub]);
+  const event = finalizeEvent({
+    kind: 30618,
+    created_at: Math.floor(Date.now() / 1000),
+    tags,
+    content: "",
+  }, secret);
+  engine.publishRaw(event);
+  await grasp.observeEvent(event).catch(() => {});
+}
+
+const folderStateTimers = new Map();
+
+/** Debounce: a push and its follow-up state read must not race each other. */
+function scheduleFolderState(folder) {
+  if (!folder || folder.deleted) return;
+  const key = folder.id;
+  if (folderStateTimers.has(key)) clearTimeout(folderStateTimers.get(key));
+  const timer = setTimeout(() => {
+    folderStateTimers.delete(key);
+    publishFolderState(folder).catch((error) => log(`folder state: ${error.message}`));
+  }, 250);
+  timer.unref?.();
+  folderStateTimers.set(key, timer);
+}
+
+function scheduleFolderSync(folderId = "") {
+  if (!folderSync) return;
+  if (folderSyncTimer) clearTimeout(folderSyncTimer);
+  folderSyncTimer = setTimeout(() => {
+    folderSyncTimer = null;
+    const online = !!relayHandle || (engine && engine.connected);
+    if (!online) return;
+    const folders = (config.folders || []).filter((folder) => folder && !folder.deleted);
+    if (folderId) {
+      const folder = folders.find((item) => item.id === folderId);
+      if (folder && folder.auto !== false) folderSync.syncFolder(folder, { auto: true }).catch((error) => log(`folder sync: ${error.message}`));
+      return;
+    }
+    folderSync.syncAll({ auto: true }).catch((error) => log(`folder sync: ${error.message}`));
+  }, 1200);
+  folderSyncTimer.unref?.();
+}
+
+function handleHttp(request, response) {
+  if (grasp && relayHandle && grasp.accepts(request)) {
+    return grasp.handleRequest(request, response).then((handled) => {
+      if (!handled) return blossom.handleRequest(request, response);
+      return true;
+    });
+  }
+  return blossom.handleRequest(request, response);
+}
+
+/** Folder commands use `folderId`; `id` is the request envelope's sequence. */
+function folderArg(command) {
+  return String(command?.folderId || (typeof command?.id === "string" ? command.id : "") || "");
+}
+
 function broadcastStatus() {
   if (broadcastTimer) return;
   broadcastTimer = setTimeout(() => {
@@ -308,6 +479,16 @@ function statusSnapshot() {
     lastAppliedAt: config.dotfiles?.lastAppliedAt || 0,
   };
   snapshot.nip65 = config.nip65 || {};
+  snapshot.folders = folderSync ? folderSync.snapshot() : [];
+  snapshot.knownDevices = folderSync ? folderSync.knownDevices() : [];
+  snapshot.foldersGrasp = folderSync
+    ? {
+        ...folderSync.graspInfo(),
+        hosting: !!relayHandle,
+        port: relayHandle ? relayHandle.port : config.relay.port,
+        allowed: graspAllowedPubkeys().size,
+      }
+    : null;
   snapshot.recentActivity = recentActivity.slice(0, 8);
   return snapshot;
 }
@@ -367,7 +548,7 @@ async function startRelay() {
       port: config.relay.port,
       host: "0.0.0.0",
       onConnection: (connection) => relay.attach(connection),
-      onRequest: (request, response) => blossom.handleRequest(request, response),
+      onRequest: (request, response) => handleHttp(request, response),
     });
     relayStartedAt = Date.now();
     log(`relay listening on 0.0.0.0:${relayHandle.port}`);
@@ -378,6 +559,16 @@ async function startRelay() {
     return;
   }
   discovery.publish(serviceName(), config.relay.port, config.defaultIdentity, config.deviceName, relayStartedAt);
+  // A port or role change can leave an announcement pointing at an old clone
+  // URL, and a bare repository may be missing after a state reset. Repair both
+  // when this desktop starts hosting.
+  for (const folder of config.folders || []) {
+    if (!folder || folder.deleted) continue;
+    ensureGraspRepo(folder)
+      .then(() => scheduleFolderState(folder))
+      .catch((error) => log(`grasp repo: ${error.message}`));
+    announceFolder(folder).catch((error) => log(`folder announcement: ${error.message}`));
+  }
 }
 
 async function stopRelay() {
@@ -561,6 +752,7 @@ async function handleCommand(command) {
           engine.pollLook();
         }
         recordActivity("sync", "Relays synced", "NIP-44 state refreshed");
+        scheduleFolderSync();
         return { id, ok: true };
       }
       case "join": {
@@ -900,6 +1092,82 @@ async function handleCommand(command) {
         applySessionPeriodic();
         broadcastStatus();
         return { id, ok: true, data: { autoPush: config.session.autoPush, notify: config.notify.sessions !== false } };
+      }
+      case "folder.list":
+        return { id, ok: true, data: { folders: folderSync ? folderSync.snapshot() : [], grasp: statusSnapshot().foldersGrasp } };
+      case "folder.add": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };        const result = engine.addFolder({ path: String(command.path || ""), name: String(command.name || "") });
+        if (result.ok) {
+          await ensureGraspRepo(result.folder).catch((error) => log(`grasp repo: ${error.message}`));
+          scheduleFolderSync(result.folder.id);
+          broadcastStatus();
+        }
+        return { id, ...result };
+      }
+      case "folder.update": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };
+        let devices = command.devices;
+        if (Array.isArray(devices)) {
+          // The CLI may name a desktop; the UI sends machine keys.
+          const known = folderSync.knownDevices();
+          devices = devices.map((value) => {
+            const text = String(value || "");
+            if (/^[0-9a-f]{64}$/.test(text)) return text;
+            const hit = known.find((device) => device.label.toLowerCase() === text.toLowerCase());
+            return hit ? hit.id : text;
+          });
+        }
+        const result = engine.updateFolder({
+          id: folderArg(command),
+          name: command.name,
+          mode: command.mode,
+          auto: command.auto,
+          excludes: command.excludes,
+          devices,
+        });
+        if (result.ok) {
+          await ensureGraspRepo(result.folder).catch((error) => log(`grasp repo: ${error.message}`));
+          scheduleFolderSync(result.folder.id);
+          broadcastStatus();
+        }
+        return { id, ...result };
+      }
+      case "folder.remove": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };
+        const folder = folderSync.folder(folderArg(command));
+        if (folder) await folderSync.cleanup(folder);
+        const result = engine.removeFolder(folderArg(command));
+        broadcastStatus();
+        return { id, ...result };
+      }
+      case "folder.create": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };
+        const folder = folderSync.folder(folderArg(command));
+        if (!folder) return { id, ok: false, error: "No such folder." };
+        const result = await folderSync.createFolder(folder);
+        broadcastStatus();
+        return { id, ok: result.ok !== false, error: result.error, data: statusSnapshot() };
+      }
+      case "folder.sync": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };
+        const wanted = folderArg(command);
+        const match = wanted ? folderSync.folders().find((folder) => folder.id === wanted || folder.name.toLowerCase() === wanted.toLowerCase()) : null;
+        if (wanted && !match) return { id, ok: false, error: `No such folder: ${wanted}` };
+        const result = await folderSync.syncAll({ folderId: match ? match.id : "" });
+        broadcastStatus();
+        const failed = result.results.find((entry) => entry && entry.ok === false);
+        return { id, ok: !failed, error: failed?.error, data: statusSnapshot() };
+      }
+      case "folder.resolve": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };
+        const result = await folderSync.resolve(folderArg(command), String(command.action || ""), String(command.ref || ""));
+        broadcastStatus();
+        const { id: _folderId, ...rest } = result;
+        return { id, ...rest };
+      }
+      case "folder.open": {
+        if (!folderSync) return { id, ok: false, error: "Folder sync is not ready." };
+        return { id, ...(await folderSync.resolve(folderArg(command), "open")) };
       }
       case "session.list": {
         return { id, ok: true, data: { sessions: engine.listSessions() } };
@@ -1371,8 +1639,9 @@ async function main() {
     authorize: (pubkey) => isAuthorized(config, pubkey),
     path: paths.relayEvents,
     log,
-    onChange: () => {
+    onChange: (event) => {
       if (engine) engine.changed();
+      if (grasp && event) grasp.observeEvent(event).catch((error) => log(`grasp event: ${error.message}`));
     },
   });
   await relay.load();
@@ -1420,6 +1689,38 @@ async function main() {
   });
 
   engine.onSessionReceived = (session) => { offerSession(session).catch(() => {}); };
+
+  grasp = new Grasp({
+    root: paths.grasp,
+    log,
+    allowedPubkeys: graspAllowedPubkeys,
+    lookupFolder: lookupGraspFolder,
+    nip11: { relay_owner: config.defaultIdentity || "" },
+    onRepoChange: (owner, identifier) => {
+      const folder = lookupGraspFolder(owner, identifier);
+      if (folder) scheduleFolderState(folder);
+    },
+  });
+  folderSync = new FolderSync({
+    config,
+    log,
+    changed: broadcastStatus,
+    statusPath: paths.folders,
+    saveStatus: (value) => writeJson(paths.folders, value),
+    baseUrl: graspBaseUrl,
+    secret: graspSecret,
+    ensureRepo: ensureGraspRepo,
+  });
+  await folderSync.load();
+  engine.onFolderChange = (folder) => {
+    if (folder.deleted) {
+      folderSync.cleanup(folder).catch((error) => log(`folder cleanup: ${error.message}`));
+      return;
+    }
+    ensureGraspRepo(folder).catch((error) => log(`grasp repo: ${error.message}`));
+    announceFolder(folder).catch((error) => log(`folder announcement: ${error.message}`));
+    scheduleFolderSync(folder.id);
+  };
   await startControl();
   applySessionAutomation();
   applySessionPeriodic();
@@ -1432,6 +1733,21 @@ async function main() {
   // applyRelayMode starts or stops the engine according to the relay mode, so
   // mode "off" stays stopped.
   await applyRelayMode();
+
+  // Hosting desktops create the bare repositories from the folder list; a
+  // joining desktop pushes to the host once it exists.
+  for (const folder of config.folders || []) {
+    if (folder && !folder.deleted) ensureGraspRepo(folder).catch((error) => log(`grasp repo: ${error.message}`));
+  }
+  if (process.env.OMARCHY_SYNC_NO_WATCHERS !== "1") {
+    setTimeout(() => scheduleFolderSync(), 10000).unref?.();
+    folderTimer = setInterval(() => {
+      if (!config.folders || config.folders.length === 0) return;
+      if (!relayHandle && !(engine && engine.connected)) return;
+      folderSync.syncAll({ auto: true }).catch((error) => log(`folder sync: ${error.message}`));
+    }, 3 * 60 * 1000);
+    folderTimer.unref?.();
+  }
 
   // The daemon is a child of the Quickshell service. If Quickshell is
   // replaced, the new service starts a new daemon; an orphan must not linger
