@@ -858,7 +858,7 @@ export class SyncEngine {
       }
     } else if (docId.startsWith("inventory:")) {
       if (this.config.sync.inventory && payload && typeof payload === "object" && payload.v === INVENTORY_VERSION
-          && typeof payload.device === "string" && payload.packages && Array.isArray(payload.packages.native)) {
+          && typeof payload.device === "string" && /^[0-9a-f]{64}$/.test(payload.deviceId || "") && payload.packages && Array.isArray(payload.packages.native)) {
         const key = this.keyOf(payload);
         const prev = this.config.inventory.devices[key];
         if (!prev || updatedAt >= (prev.capturedAt || 0)) {
@@ -869,7 +869,7 @@ export class SyncEngine {
       }
     } else if (docId.startsWith("session:")) {
       if (this.config.sync.session && payload && typeof payload === "object" && payload.v === SESSION_VERSION
-          && typeof payload.device === "string" && Array.isArray(payload.windows)) {
+          && typeof payload.device === "string" && /^[0-9a-f]{64}$/.test(payload.deviceId || "") && Array.isArray(payload.windows)) {
         const key = this.keyOf(payload);
         const prev = this.config.session.devices[key];
         if (!prev || updatedAt >= (prev.capturedAt || 0)) {
@@ -2237,6 +2237,12 @@ export class SyncEngine {
   async pushSession(note = "", deps = {}) {
     if (!this.config.sync.session) return { ok: false, error: "Session sync is turned off." };
     const captured = await captureSession({ home: homedir(), ...deps });
+    if (deps.onlyIfChanged) {
+      // Periodic pushes: skip when nothing but the capture time differs.
+      const prev = this.config.session.devices[this.selfId()];
+      const shape = (s) => JSON.stringify([s.activeWorkspace, s.windows, (s.repos || []).map((r) => [r.root, r.branch, r.head, r.dirtyFiles, r.unpushed])]);
+      if (prev && shape(prev) === shape(captured)) return { ok: true, unchanged: true, published: false };
+    }
     const device = this.config.deviceName;
     // Repos with uncommitted or unpushed work travel as handoffs so resume can
     // rebuild them. Failures are recorded per repo and never block the session.

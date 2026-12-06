@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.3
+
+- Sessions follow the group automatically: each desktop publishes its session shortly after start and whenever it changes (checked every 2 minutes), with no manual `session push`. Periodic pushes describe the desktop only; uncommitted work is uploaded when it is parked (lock/suspend). A "Continue from <device>?" prompt appears for a parked desktop or on unlock, not for routine updates. Turn off with `omarchy-nostr-sync session auto off`. Existing configs are switched to automatic once.
+
+## 0.8.2
+
+- Ignore and drop session/inventory documents that predate machine-key identity (they showed up as a second "local" desktop).
+
 ## 0.8.1
 
 - Desktops are identified by machine key, not device name. Two desktops with the same name (a common default) no longer overwrite each other's sessions, inventory or clipboard, and are shown with a short id.
