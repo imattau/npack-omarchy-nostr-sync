@@ -765,6 +765,12 @@ async function handleCommand(command) {
           return { id, ok: false, error: String(error.message || error) };
         }
       }
+      case "pair.rotate": {
+        const res = engine.pairRotate();
+        if (res.ok && relay) relay.requireAuth = true;
+        broadcastStatus();
+        return { id, ...res };
+      }
       case "pair.enforce": {
         const on = command.on === true;
         config.pairing.enforce = on;

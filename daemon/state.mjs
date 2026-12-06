@@ -244,7 +244,11 @@ export function migrateConfig(input) {
     for (const [k, v] of Object.entries(p.devices && typeof p.devices === "object" ? p.devices : {})) {
       if (/^[0-9a-f]{64}$/.test(k)) devices[k] = { name: String(v?.name || "").slice(0, 60), addedAt: Number(v?.addedAt) || 0 };
     }
-    config.pairing = { devices, enforce: p.enforce === true, useMachineAuth: p.useMachineAuth === true };
+    const hosts = {};
+    for (const [k, v] of Object.entries(p.hosts && typeof p.hosts === "object" ? p.hosts : {})) {
+      if (/^[0-9a-f]{64}$/.test(k)) hosts[k] = { device: String(v?.device || "").slice(0, 60), at: Number(v?.at) || 0 };
+    }
+    config.pairing = { devices, hosts, enforce: p.enforce === true, useMachineAuth: p.useMachineAuth === true };
   }
   config.clock = Number.isFinite(config.clock) ? config.clock : 0;
 

@@ -65,7 +65,7 @@ import { planDotfileApply } from "./dotmerge.mjs";
 import { aiResolve } from "./aiconflict.mjs";
 import { HybridClock, judgeStoreWrite } from "./hlc.mjs";
 import { Outbox } from "./outbox.mjs";
-import { buildPairEvent, openPairEvent, parseNpub, npubOf, PAIR_KIND } from "./pairing.mjs";
+import { buildPairEvent, openPairEvent, parseNpub, npubOf, PAIR_KIND, PAIR_PREFIX } from "./pairing.mjs";
 import { RelayMirror, isMirrorUrl } from "./mirror.mjs";
 import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
 import {
@@ -373,6 +373,7 @@ export class SyncEngine {
         if (!added.ok && !/already/.test(added.error || "")) return done(added);
         this.config.defaultIdentity = getPublicKey(payload.identity.nsec);
         this.config.pairing.useMachineAuth = true;
+        this.config.pairing.hosts[hostPubkey] = { device: String(payload.device || "").slice(0, 60), at: Date.now() };
         this.persist();
         this.setRelay({ mode: "join", url });
         this.restart();
@@ -500,6 +501,48 @@ export class SyncEngine {
     const space = this.space();
     if (!this.ws || !space) return;
     this.ws.send(JSON.stringify(["REQ", "sync", { kinds: [EVENT_KIND], "#p": [space.pubkey], limit: 5000 }]));
+    // Desktops paired by npub also listen for key rotations from the host that paired them.
+    if (Object.keys(this.config.pairing.hosts || {}).length) {
+      this.ws.send(JSON.stringify(["REQ", "pairing", { kinds: [PAIR_KIND], authors: Object.keys(this.config.pairing.hosts), "#p": [this.config.machine.pubkey] }]));
+    }
+  }
+
+  /** A host wrapped a (new) group identity to our npub: adopt it if that host is the one we paired with. */
+  handlePairWrap(event) {
+    const hostPubkey = event.pubkey;
+    if (!this.config.pairing.hosts?.[hostPubkey]) return;
+    const payload = openPairEvent({ event, myNsec: this.config.machine.nsec, hostPubkey });
+    if (!payload) return;
+    const pubkey = getPublicKey(payload.identity.nsec);
+    if (pubkey === this.config.defaultIdentity) return;
+    const added = this.addIdentity({ nsec: payload.identity.nsec, label: payload.identity.label, makeDefault: false });
+    if (!added.ok && !/already/.test(added.error || "")) return;
+    this.log(`group key rotated by ${payload.device || "the host"}; switching`);
+    this.config.defaultIdentity = pubkey;
+    this.persist();
+    this.restart();
+  }
+
+  /**
+   * Host: move the group to a new identity and re-wrap it only to the desktops still paired.
+   * A desktop that was revoked never receives it, so what it can still read stops at the rotation.
+   */
+  pairRotate() {
+    if (!(this.ws && this.connected)) return { ok: false, error: "Not connected to a relay, so the new key cannot be delivered." };
+    const devices = Object.keys(this.config.pairing.devices);
+    const fresh = newIdentity("Shared", "rotated");
+    const wraps = devices.map((devicePubkey) => buildPairEvent({ hostNsec: this.config.machine.nsec, devicePubkey, identity: fresh, hostDevice: this.config.deviceName }));
+    this.config.identities.push(fresh);
+    this.config.defaultIdentity = fresh.pubkey;
+    this.config.pairing.enforce = true;
+    this.config.pairing.useMachineAuth = true;
+    this.persist();
+    for (const wrap of wraps) {
+      this.ws.send(JSON.stringify(["EVENT", wrap]));
+      for (const mirror of this.mirrors.values()) mirror.send(wrap);
+    }
+    setTimeout(() => this.restart(), 800);
+    return { ok: true, delivered: devices.length, devices: devices.map(npubOf) };
   }
 
   onMessage(raw) {
@@ -537,6 +580,7 @@ export class SyncEngine {
 
   onEvent(event) {
     if (!event || event.kind !== EVENT_KIND || !verifyEvent(event)) return;
+    if (tagValue(event, "d").startsWith(PAIR_PREFIX)) { this.handlePairWrap(event); return; }
     const space = this.space();
     if (!space) return;
     const d = tagValue(event, "d");

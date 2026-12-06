@@ -129,6 +129,7 @@ omarchy-nostr-sync pair                                  # this desktop's npub, 
 omarchy-nostr-sync pair add <npub> [name]                # host: allow a new desktop and send it the group key (wrapped to its npub)
 omarchy-nostr-sync pair join <ws://host:7777> <host-npub> # new desktop: wait for the host, then join
 omarchy-nostr-sync pair revoke <npub> | pair enforce on|off
+omarchy-nostr-sync pair rotate                           # host: new group key, wrapped only to desktops still paired (use after revoke)
 omarchy-nostr-sync activity | activity undo [index]   # what other desktops changed here, with undo
 omarchy-nostr-sync inventory push | list | diff [device] | install [device] [--only=packages,aur,webapps,themes] [--yes]
 omarchy-nostr-sync profile | profile tag add|remove <tag> | profile exclude add|remove packages|webapps|themes <value> | profile system on|off

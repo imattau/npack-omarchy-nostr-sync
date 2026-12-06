@@ -100,6 +100,7 @@ function commandFromArgv(argv) {
     if (action === "add") return { cmd: "pair.add", npub: rest[0] || "", name: rest.slice(1).join(" ") };
     if (action === "revoke") return { cmd: "pair.revoke", npub: rest[0] || "" };
     if (action === "join") return { cmd: "pair.join", url: rest[0] || "", host: rest[1] || "" };
+    if (action === "rotate") return { cmd: "pair.rotate" };
     if (action === "enforce") return { cmd: "pair.enforce", on: rest[0] === "on" };
     return { cmd: "pair.info" };
   }
