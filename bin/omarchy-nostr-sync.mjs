@@ -96,6 +96,11 @@ function commandFromArgv(argv) {
     if (action === "history") return { cmd: "dotfiles.history", target: rest[0] || "" };
     if (action === "ai") return { cmd: "dotfiles.ai", mode: rest[0], agent: rest[1] };
   }
+  if (group === "relay" && action === "mirror") {
+    const verb = rest[0];
+    if (verb === "add" || verb === "remove") return { cmd: "relay.mirrors", action: verb, url: rest[1] || "" };
+    return { cmd: "relay.mirrors" };
+  }
   if (group === "inventory") {
     if (action === "push") return { cmd: "inventory.push" };
     if (action === "diff") return { cmd: "inventory.diff", device: rest[0] || "" };

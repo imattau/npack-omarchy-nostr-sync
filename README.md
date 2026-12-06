@@ -124,6 +124,7 @@ omarchy-nostr-sync dotfiles apply | diff <id> | history <id> | conflicts | resol
 omarchy-nostr-sync dotfiles ai off|ask|auto [default|claude|codex|opencode]
 omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
 omarchy-nostr-sync session push [note] | list | show <device> | resume [device] [--dry-run] | auto on|off
+omarchy-nostr-sync relay mirror [add|remove <wss://relay>]   # extra relays carrying the same ciphertext; queued while offline
 omarchy-nostr-sync inventory push | list | diff [device] | install [device] [--only=packages,aur,webapps,themes] [--yes]
 omarchy-nostr-sync profile | profile tag add|remove <tag> | profile exclude add|remove packages|webapps|themes <value> | profile system on|off
 omarchy-nostr-sync sync-now

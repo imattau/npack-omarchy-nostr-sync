@@ -36,6 +36,7 @@ export function paths() {
     wallpapers: join(stateDir(), "wallpapers"),
     snapshots: join(stateDir(), "snapshots"),
     history: join(stateDir(), "history"),
+    outbox: join(stateDir(), "outbox.json"),
     drops: join(stateDir(), "drops"),
     log: join(stateDir(), "daemon.log"),
   };
@@ -110,6 +111,7 @@ export function defaultConfig() {
       port: 7777,
       url: "",
       remoteUrl: "",
+      mirrors: [],
       remoteBlossomUrl: "",
       offLanFallback: false,
       autoDiscover: true,
@@ -186,6 +188,8 @@ export function migrateConfig(input) {
   };
   config.relay.autoConnect = config.relay.autoConnect === true;
   config.relay.offLanFallback = config.relay.offLanFallback === true;
+  config.relay.mirrors = (Array.isArray(config.relay.mirrors) ? config.relay.mirrors : [])
+    .map((u) => String(u).trim().replace(/\/+$/, "")).filter((u) => /^wss?:\/\/[^\s'"`$\\;|&<>@]{1,280}$/.test(u)).slice(0, 5);
   config.relay.remoteUrl = typeof config.relay.remoteUrl === "string" ? config.relay.remoteUrl.trim() : "";
   config.relay.remoteBlossomUrl = typeof config.relay.remoteBlossomUrl === "string" ? config.relay.remoteBlossomUrl.trim() : "";
   config.relay.port = sanitizeRelayPort(config.relay.port);

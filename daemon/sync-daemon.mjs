@@ -40,6 +40,7 @@ import { createWebSocketServer, connectWebSocket } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
 import { LockWatcher, watchSleep } from "./autopush.mjs";
 import { diffInventory } from "./inventory.mjs";
+import { isMirrorUrl } from "./mirror.mjs";
 import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
@@ -272,6 +273,7 @@ function statusSnapshot() {
   }));
   snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
   snapshot.conflictAi = config.conflicts?.ai || "off";
+  snapshot.mirrors = engine ? engine.mirrorStatus() : [];
   snapshot.storeConflicts = Object.keys(config.storeConflicts || {});
   {
     const mine = config.inventory?.devices?.[config.deviceName];
@@ -751,6 +753,19 @@ async function handleCommand(command) {
       case "session.push": {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
+      }
+      case "relay.mirrors": {
+        const url = String(command.url || "").trim().replace(/\/+$/, "");
+        if (command.action === "add" || command.action === "remove") {
+          if (!isMirrorUrl(url)) return { id, ok: false, error: "Use a ws:// or wss:// relay URL." };
+          const set = new Set(config.relay.mirrors);
+          if (command.action === "add") { if (set.size >= 5) return { id, ok: false, error: "At most 5 extra relays." }; set.add(url); } else set.delete(url);
+          config.relay.mirrors = [...set];
+          saveConfig(config);
+          engine.syncMirrors();
+          broadcastStatus();
+        }
+        return { id, ok: true, data: { mirrors: engine.mirrorStatus() } };
       }
       case "store.conflicts": {
         const list = Object.entries(config.storeConflicts).map(([k, c]) => ({ key: k, winner: c.winner, local: c.local, remote: c.remote, at: c.at }));

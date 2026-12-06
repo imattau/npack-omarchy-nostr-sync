@@ -125,8 +125,7 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
 
 ## Phase 3: Reachability and trust
 
-- Multiple relays; LAN preferred, remote relay carries ciphertext as fallback.
-- Local outbox queue; presence over remote relays.
+- [x] Extra relays (`relay mirror add|remove <wss://…>`, max 5, `mirror.mjs`): same ciphertext published to every relay and subscribed from each; LAN stays primary. Persistent outbox (`outbox.mjs`, newest event per document per relay) drains on reconnect. Tested against a real relay that starts late (unit level); not tested through two full daemons or over the internet.
 - Per-device wrapped group key (NIP-44 to device pubkey); single-device revoke.
 - NIP-42 relay auth.
 - Short pairing code approved on the host instead of pasting an nsec.

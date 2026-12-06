@@ -64,6 +64,8 @@ import { ConfigHistory } from "./history.mjs";
 import { planDotfileApply } from "./dotmerge.mjs";
 import { aiResolve } from "./aiconflict.mjs";
 import { HybridClock, judgeStoreWrite } from "./hlc.mjs";
+import { Outbox } from "./outbox.mjs";
+import { RelayMirror, isMirrorUrl } from "./mirror.mjs";
 import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
 import {
   captureClipboard,
@@ -130,6 +132,8 @@ export class SyncEngine {
     this.handoffDocsCache = new Map();
     this.sessionDocsCache = new Map();
     this.inventoryDocsCache = new Map();
+    this.mirrors = new Map();
+    this.outbox = new Outbox(paths?.outbox || "", { log: (m) => this.log(m) });
     this.clock = new HybridClock({ last: Number(config.clock) || 0 });
     this.history = paths?.history ? new ConfigHistory(paths.history) : null;
     this.aiConfigApplying = false;
@@ -210,6 +214,7 @@ export class SyncEngine {
   start() {
     if (this.running) return;
     this.running = true;
+    this.outbox.load().then(() => this.syncMirrors());
     this.connect();
     // Give the desktop a moment to settle before the first look capture.
     setTimeout(() => {
@@ -263,6 +268,8 @@ export class SyncEngine {
     this.dotfilesTimer = null;
     this.presenceTimer = null;
     this.peers.clear();
+    for (const mirror of this.mirrors.values()) mirror.stop();
+    this.mirrors.clear();
     if (this.ws) {
       try {
         this.ws.close(1000, "engine stopping");
@@ -279,6 +286,41 @@ export class SyncEngine {
     this.peers.clear();
     this.synced = false;
     this.start();
+  }
+
+  /** Bring the set of extra relays in line with config.relay.mirrors. */
+  syncMirrors() {
+    const wanted = new Set((this.config.relay.mirrors || []).filter(isMirrorUrl));
+    const primary = this.relayUrl();
+    for (const [url, mirror] of this.mirrors) {
+      if (!wanted.has(url) || url === primary) { mirror.stop(); this.mirrors.delete(url); }
+    }
+    if (!this.running) return;
+    for (const url of wanted) {
+      if (this.mirrors.has(url) || url === primary) continue;
+      const mirror = new RelayMirror({
+        url,
+        filter: () => { const s = this.space(); return s ? { kinds: [EVENT_KIND], "#p": [s.pubkey], limit: 5000 } : null; },
+        onEvent: (event) => this.onEvent(event),
+        onConnected: (m) => {
+          const sent = this.outbox.drain(url, (event) => m.send(event));
+          // Also hand over current documents: the relay may have been offline for any of our edits.
+          for (const [docId, entry] of this.localDocs()) {
+            const cached = this.remote.get(docId);
+            if (cached?.event) m.send(cached.event);
+          }
+          if (sent) this.log(`delivered ${sent} queued document(s) to ${url}`);
+          this.changed();
+        },
+        log: (m) => this.log(m),
+      });
+      this.mirrors.set(url, mirror);
+      mirror.start();
+    }
+  }
+
+  mirrorStatus() {
+    return [...this.mirrors.values()].map((m) => ({ ...m.status(), queued: this.outbox.count(m.url) }));
   }
 
   connect() {
@@ -887,7 +929,8 @@ export class SyncEngine {
 
   publish(docId, payload, updatedAt) {
     const space = this.space();
-    if (!this.ws || !this.connected || !space) return false;
+    const anyMirror = [...this.mirrors.values()].some((m) => m.connected) || this.mirrors.size > 0;
+    if (!space || (!(this.ws && this.connected) && !anyMirror)) return false;
     const category = categoryFor(docId);
     if (category !== "presence" && !this.config.sync[category]) return false;
     const envelope = { v: 1, docId, updatedAt, device: this.config.deviceName, payload };
@@ -917,9 +960,17 @@ export class SyncEngine {
       },
       this.config.machine.nsec,
     );
-    this.ws.send(JSON.stringify(["EVENT", event]));
+    let delivered = false;
+    if (this.ws && this.connected) {
+      this.ws.send(JSON.stringify(["EVENT", event]));
+      delivered = true;
+    }
+    for (const [url, mirror] of this.mirrors) {
+      if (mirror.send(event)) delivered = true;
+      else this.outbox.add(url, docId, event); // sent on reconnect, newest per document only
+    }
     this.remote.set(docId, { updatedAt, event, payload });
-    return true;
+    return delivered || this.mirrors.size > 0;
   }
 
   publishNow(docId, payload, updatedAt) {
