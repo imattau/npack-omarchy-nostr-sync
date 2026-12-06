@@ -61,7 +61,7 @@ function fingerprint(value) {
 }
 
 export class SyncEngine {
-  constructor({ config, paths, saveConfig, log = () => {}, changed = () => {}, discovery = null, blossom = null }) {
+  constructor({ config, paths, saveConfig, log = () => {}, changed = () => {}, discovery = null, blossom = null, onAutoRemoteFailed = null }) {
     this.config = config;
     this.paths = paths;
     this.saveConfig = saveConfig;
@@ -69,6 +69,7 @@ export class SyncEngine {
     this.changed = changed;
     this.discovery = discovery;
     this.blossom = blossom;
+    this.onAutoRemoteFailed = onAutoRemoteFailed;
 
     this.ws = null;
     this.running = false;
@@ -264,7 +265,13 @@ export class SyncEngine {
         if (generation !== this.connectGeneration) return;
         this.connecting = false;
         this.connected = false;
-        this.lastError = String(error && error.message ? error.message : error).slice(0, 300);
+        const message = String(error && error.message ? error.message : error).slice(0, 300);
+        this.lastError = message;
+        if (this.running && this.config.relay.mode === "auto" && !this.autoHosting && this.autoRemoteUrl === url
+          && /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|timed out/i.test(message)
+          && typeof this.onAutoRemoteFailed === "function") {
+          this.onAutoRemoteFailed(url, message);
+        }
         if (this.running) this.scheduleReconnect();
         this.changed();
       });

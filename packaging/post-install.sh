@@ -23,8 +23,14 @@ if [[ ! -d "$payload" ]]; then
   exit 1
 fi
 
+was_installed=0
 if [[ -e "$target" || -L "$target" ]]; then
   if [[ -f "$target/$marker" ]]; then
+    was_installed=1
+    if [[ -x "$target/daemon/run.sh" ]]; then
+      "$target/daemon/run.sh" --stop >/dev/null 2>&1 || true
+    fi
+    omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
     rm -rf -- "$target"
   else
     echo "npack-omarchy-nostr-sync: $target already exists and is not npack-managed; leaving it alone." >&2
@@ -47,6 +53,8 @@ trap - EXIT
 omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 if ! omarchy plugin enable "$plugin_id" --section right; then
   echo "npack-omarchy-nostr-sync: files are in place; enable $plugin_id from the Omarchy bar settings." >&2
+elif [[ "$was_installed" -eq 1 ]]; then
+  echo "Refreshed and restarted $plugin_id."
 fi
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ufw 2>/dev/null; then
   if [[ -r /etc/ufw/user.rules ]] && ! grep -q -- "--dport 7777" /etc/ufw/user.rules; then

@@ -38,6 +38,8 @@ let orphanTicks = 0;
 let broadcastTimer = null;
 let relayStartedAt = 0;
 let applyModeTimer = null;
+const deadRemotes = new Map(); // "host:port" -> expiresAtMs
+const DEAD_REMOTE_TTL_MS = 20_000;
 
 function log(message) {
   const line = `[${new Date().toISOString()}] ${message}`;
@@ -140,8 +142,16 @@ function compareRelays(a, b) {
 function matchingRelays() {
   if (!discovery) return [];
   const own = discovery.instanceId;
+  const now = Date.now();
+  for (const [key, expiresAt] of deadRemotes) {
+    if (expiresAt <= now) deadRemotes.delete(key);
+  }
   return discovery.results
-    .filter((entry) => entry && entry.pubkey === config.defaultIdentity && entry.instance !== own)
+    .filter((entry) => {
+      if (!entry || entry.pubkey !== config.defaultIdentity || entry.instance === own) return false;
+      const expiresAt = deadRemotes.get(`${entry.address}:${entry.port}`);
+      return !expiresAt || expiresAt <= now;
+    })
     .sort(compareRelays);
 }
 
@@ -314,6 +324,7 @@ async function handleCommand(command) {
         return { id, ok: true, data: { nsec: encodeNsec(identity.nsec), npub: encodeNpub(identity.pubkey), label: identity.label } };
       }
       case "relay.set": {
+        deadRemotes.clear();
         const result = engine.setRelay({
           mode: command.mode,
           url: command.url,
@@ -325,6 +336,7 @@ async function handleCommand(command) {
         return { id, ...result, data: statusSnapshot() };
       }
       case "relay.discover": {
+        deadRemotes.clear();
         const results = await discovery.browseOnce();
         if (config.relay.mode === "auto") scheduleApplyRelayMode();
         else engine.refreshDiscovery();
@@ -575,6 +587,17 @@ async function main() {
     changed: broadcastStatus,
     discovery,
     blossom,
+    onAutoRemoteFailed: (url, reason) => {
+      try {
+        const parsed = new URL(url);
+        const port = parsed.port || "7777";
+        deadRemotes.set(`${parsed.hostname}:${port}`, Date.now() + DEAD_REMOTE_TTL_MS);
+      } catch {
+        // ignore malformed url
+      }
+      log(`auto mode: remote ${url} unreachable (${reason}); falling back`);
+      scheduleApplyRelayMode(50);
+    },
   });
 
   await startControl();
