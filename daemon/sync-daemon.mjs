@@ -264,6 +264,8 @@ function statusSnapshot() {
     preview: typeof item.text === "string" ? item.text.slice(0, 120) : "",
     hasBlob: !!item.blob,
   }));
+  snapshot.sessions = engine ? engine.listSessions() : [];
+  snapshot.sessionSettings = { autoPush: config.session?.autoPush === true, notify: config.notify?.sessions !== false };
   snapshot.handoffs = (config.handoff?.history || []).map((item) => ({
     id: item.id,
     repoName: item.repoName,
@@ -750,6 +752,13 @@ async function handleCommand(command) {
       }
       case "session.resume": {
         const result = await engine.resumeSession(String(command.device || ""), { dryRun: command.dryRun === true });
+        if (command.notify === true) {
+          const body = !result.ok
+            ? result.error
+            : `${result.plan.actions.length} terminal(s) opened` +
+              (result.repoResults?.length ? `; repos: ${result.repoResults.map((r) => `${r.repo} ${r.status}`).join(", ")}` : "");
+          sendDesktopNotification({ title: result.ok ? `Continuing from ${result.from}` : "Could not continue session", body, urgency: result.ok ? "low" : "normal" });
+        }
         return { id, ...result };
       }
       case "handoff.list": {
