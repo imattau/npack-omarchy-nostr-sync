@@ -35,6 +35,7 @@ export function paths() {
     blossom: join(stateDir(), "blossom"),
     wallpapers: join(stateDir(), "wallpapers"),
     snapshots: join(stateDir(), "snapshots"),
+    history: join(stateDir(), "history"),
     drops: join(stateDir(), "drops"),
     log: join(stateDir(), "daemon.log"),
   };
@@ -200,6 +201,15 @@ export function migrateConfig(input) {
     hyprBindings: true, terminals: true, promptAndEditor: true, lastAppliedAt: 0, digests: {},
     ...(config.dotfiles || {}),
   };
+  if (!Array.isArray(config.dotfiles.extra)) config.dotfiles.extra = [];
+  if (!config.dotfiles.conflicts || typeof config.dotfiles.conflicts !== "object") config.dotfiles.conflicts = {};
+  // AI help with merge conflicts is opt-in: it sends the file to the agent's provider.
+  config.conflicts = { ai: "off", agent: "default", ...(config.conflicts || {}) };
+  if (!["off", "ask", "auto"].includes(config.conflicts.ai)) config.conflicts.ai = "off";
+  config.conflicts.agent = ["default", "claude", "codex", "opencode"].includes(config.conflicts.agent) ? config.conflicts.agent : "default";
+  config.profile = { tags: [], ...(config.profile || {}) };
+  if (!Array.isArray(config.profile.tags)) config.profile.tags = [];
+  config.profile.tags = config.profile.tags.map((t) => String(t).toLowerCase().replace(/[^a-z0-9_-]/g, "")).filter(Boolean).slice(0, 12);
   config.look = { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null, ...(config.look || {}) };
   config.agents = { lastAppliedAt: 0, lastRewireAt: 0, ...(config.agents || {}) };
   config.aiConfigs = { lastAppliedAt: 0, configs: {}, skills: {}, ...(config.aiConfigs || {}) };

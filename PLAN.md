@@ -102,6 +102,17 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
   replaces the 5-snapshot limit; gives unlimited undo, diffs, and the merge
   base for three-way merge after offline divergence. Optional ngit mirror only
   for non-secret parts.
+- [x] Dotfile apply is plan-driven (`dotmerge.mjs`): fast-forward / skip /
+      three-way merge via `git merge-file` / conflict (local file kept, conflict
+      recorded). Host sections (`# sync:host laptop` ... `# sync:end`) stay local.
+      Config history in a private git repo (`history.mjs`); `dotfiles diff|history|
+      conflicts|resolve`. Extra user-defined targets with a secrets deny-list.
+- [x] Optional AI conflict help (`aiconflict.mjs`, `dotfiles ai off|ask|auto`):
+      uses Omarchy's default agent (claude/codex/opencode headless, tools off or
+      read-only, empty temp dir, prompt on stdin). Off by default (it sends the
+      file to the provider). Refuses files that look like secrets, validates the
+      answer (no markers, host sections intact), snapshots before applying so
+      Undo works. Verified once against the real `claude` with a dummy conflict.
 - Manifest-driven dotfiles, diff preview, merge instead of overwrite, per-host
   sections for monitors/input/GPU.
 

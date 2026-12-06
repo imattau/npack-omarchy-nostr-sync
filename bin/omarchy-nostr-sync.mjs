@@ -89,6 +89,12 @@ function commandFromArgv(argv) {
   }
   if (group === "dotfiles") {
     if (action === "apply") return { cmd: "dotfiles.apply" };
+    if (action === "conflicts") return { cmd: "dotfiles.conflicts" };
+    if (action === "resolve") return { cmd: "dotfiles.resolve", target: rest[0] || "", choice: rest[1] || "" };
+    if (action === "accept") return { cmd: "dotfiles.accept", target: rest[0] || "" };
+    if (action === "diff") return { cmd: "dotfiles.diff", target: rest[0] || "" };
+    if (action === "history") return { cmd: "dotfiles.history", target: rest[0] || "" };
+    if (action === "ai") return { cmd: "dotfiles.ai", mode: rest[0], agent: rest[1] };
   }
   if (group === "session") {
     if (action === "push") return { cmd: "session.push", note: rest.join(" ") };

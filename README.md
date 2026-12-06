@@ -120,7 +120,8 @@ omarchy-nostr-sync apply-bar
 omarchy-nostr-sync blob put <file> | get <sha256> <out> [key iv tag] | list
 omarchy-nostr-sync snapshot list [look|ai-configs|dotfiles] | restore <category> <id>
 omarchy-nostr-sync drop clip | file <path> | screenshot | pull [id] [--copy] | list | clear
-omarchy-nostr-sync dotfiles apply
+omarchy-nostr-sync dotfiles apply | diff <id> | history <id> | conflicts | resolve <id> mine|theirs|ai | accept <id>
+omarchy-nostr-sync dotfiles ai off|ask|auto [default|claude|codex|opencode]
 omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
 omarchy-nostr-sync session push [note] | list | show <device> | resume [device] [--dry-run] | auto on|off
 omarchy-nostr-sync sync-now

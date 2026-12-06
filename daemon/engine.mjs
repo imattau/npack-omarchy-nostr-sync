@@ -59,6 +59,9 @@ import {
 } from "./dotfiles.mjs";
 import { saveSnapshot, listSnapshots, readSnapshot } from "./snapshots.mjs";
 import { sendDesktopNotification, notifyWithActions } from "./notify.mjs";
+import { ConfigHistory } from "./history.mjs";
+import { planDotfileApply } from "./dotmerge.mjs";
+import { aiResolve } from "./aiconflict.mjs";
 import {
   captureClipboard,
   writeClipboard,
@@ -123,6 +126,7 @@ export class SyncEngine {
     this.dropDocsCache = new Map();
     this.handoffDocsCache = new Map();
     this.sessionDocsCache = new Map();
+    this.history = paths?.history ? new ConfigHistory(paths.history) : null;
     this.aiConfigApplying = false;
     this.dotfileApplying = false;
     this.replicatingBlobs = false;
@@ -667,25 +671,7 @@ export class SyncEngine {
           this.dotfileDocsCache.set(docId, { payload, updatedAt });
           if (this.config.sync.applyDotfiles) {
             this.dotfileApplying = true;
-            let undoSnapshot = null;
-            readPortableDotfiles(this.config.dotfiles)
-              .then(async (current) => {
-                const match = current.find((item) => item.id === payload.id);
-                if (match && this.paths.snapshots) {
-                  undoSnapshot = await saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => null);
-                }
-              })
-              .then(() => applyPortableDotfile(payload))
-              .then((res) => {
-                if (res.ok) {
-                  this.offerUndo({ what: `dotfile ${payload.id}`, category: "dotfiles", snapshot: undoSnapshot, from: device });
-                  this.config.dotfiles.digests[payload.id] = { digest: payload.digest, updatedAt };
-                  this.config.dotfiles.lastAppliedAt = Date.now();
-                  this.persist();
-                } else if (res.error) {
-                  this.setError(res.error);
-                }
-              })
+            this.applyRemoteDotfile(payload, updatedAt, device)
               .catch((error) => this.setError(String(error.message || error).slice(0, 200)))
               .finally(() => {
                 this.dotfileApplying = false;
@@ -1285,6 +1271,177 @@ export class SyncEngine {
     }
   }
 
+  hostInfo() {
+    return { device: this.config.deviceName, tags: this.config.profile?.tags || [] };
+  }
+
+  /**
+   * Apply a synced dotfile without clobbering local edits: fast-forward when
+   * the local copy is unchanged since the last sync, merge when both sides
+   * changed apart, and keep the local file (recording the conflict) when they
+   * changed the same lines. Host sections stay local to their desktop.
+   */
+  async applyRemoteDotfile(payload, updatedAt, device = "") {
+    const key = `dotfile-${payload.id}`;
+    const extra = this.config.dotfiles.extra;
+    const current = await readPortableDotfiles(this.config.dotfiles);
+    const match = current.find((item) => item.id === payload.id);
+    const base = this.history ? await this.history.last(key).catch(() => null) : null;
+    const plan = await planDotfileApply({ local: match ? match.content : null, remote: payload.content, base, host: this.hostInfo() });
+
+    if (plan.action === "skip") {
+      // Remember what is in sync so a later edit has a merge base.
+      if (this.history && base === null && match) await this.history.record(key, match.content, "baseline").catch(() => {});
+      this.config.dotfiles.digests[payload.id] = { digest: payload.digest, updatedAt };
+      delete this.config.dotfiles.conflicts[payload.id];
+      this.persist();
+      return;
+    }
+    if (plan.action === "conflict") {
+      this.config.dotfiles.conflicts[payload.id] = { incoming: plan.incoming, mine: match.content, from: device || "another desktop", at: Date.now() };
+      this.persist();
+      this.log(`dotfile ${payload.id}: conflicting edits; kept the local file`);
+      this.handleConflict(payload.id, base).catch((error) => this.log(`conflict handler: ${error.message}`));
+      return;
+    }
+
+    let undoSnapshot = null;
+    if (match && this.paths.snapshots) {
+      undoSnapshot = await saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => null);
+    }
+    const res = await applyPortableDotfile({ ...payload, content: plan.content }, undefined, extra);
+    if (!res.ok) {
+      if (res.error) this.setError(res.error);
+      return;
+    }
+    if (this.history) await this.history.record(key, plan.content, `${plan.action} from ${device || "a desktop"}`).catch(() => {});
+    // A merge result differs from what the other desktop has: leave the stored
+    // digest stale so the poller publishes it. A plain write is already in sync.
+    const digest = plan.action === "merge" ? payload.digest : createHash("sha256").update(plan.content).digest("hex");
+    this.config.dotfiles.digests[payload.id] = { digest, updatedAt };
+    delete this.config.dotfiles.conflicts[payload.id];
+    this.config.dotfiles.lastAppliedAt = Date.now();
+    this.persist();
+    this.offerUndo({ what: `dotfile ${payload.id}${plan.action === "merge" ? " (merged with your edits)" : ""}`, category: "dotfiles", snapshot: undoSnapshot, from: device });
+  }
+
+  /**
+   * What happens after a conflict is recorded, per config.conflicts.ai:
+   *   off   notify only
+   *   ask   notify with a "Resolve with AI" button
+   *   auto  ask the agent now; apply if the proposal validates, else fall back to ask
+   */
+  async handleConflict(id, base) {
+    const mode = this.config.conflicts?.ai || "off";
+    const where = `omarchy-nostr-sync dotfiles resolve ${id} mine|theirs${mode === "off" ? "" : "|ai"}`;
+    if (mode === "off") {
+      if (this.config.notify?.updates !== false) {
+        sendDesktopNotification({ title: `Conflict in ${id}`, body: `Both desktops edited the same lines. Kept yours. Resolve with: ${where}`, urgency: "normal" }).catch(() => {});
+      }
+      return;
+    }
+    if (mode === "auto") {
+      const res = await this.proposeAiResolution(id, base);
+      if (res.ok) {
+        const applied = await this.acceptAiProposal(id);
+        if (applied.ok) return;
+      }
+      sendDesktopNotification({ title: `Conflict in ${id}`, body: `AI could not resolve it${res.ok ? "" : `: ${res.error}`}. Kept yours. ${where}`, urgency: "normal" }).catch(() => {});
+      return;
+    }
+    const choice = await notifyWithActions({
+      title: `Conflict in ${id}`,
+      body: "Both desktops edited the same lines. Kept yours. Let your AI agent propose a merge?",
+      actions: [{ id: "ai", label: "Resolve with AI" }],
+      timeoutMs: 60000,
+    });
+    if (choice !== "ai") return;
+    const res = await this.proposeAiResolution(id, base);
+    if (!res.ok) {
+      sendDesktopNotification({ title: `Could not resolve ${id}`, body: res.error, urgency: "normal" }).catch(() => {});
+      return;
+    }
+    const decision = await notifyWithActions({
+      title: `${res.agent} proposed a merge for ${id}`,
+      body: "Apply it? Undo will restore your current file.",
+      actions: [{ id: "apply", label: "Apply" }],
+      timeoutMs: 120000,
+    });
+    if (decision === "apply") await this.acceptAiProposal(id);
+  }
+
+  /** Ask the configured agent for a resolution and store it with the conflict. */
+  async proposeAiResolution(id, base = null) {
+    const conflict = this.config.dotfiles.conflicts[id];
+    if (!conflict) return { ok: false, error: `No conflict recorded for ${id}.` };
+    if (base === null && this.history) base = await this.history.last(`dotfile-${id}`).catch(() => null);
+    const res = await aiResolve({ id, base, local: conflict.mine, incoming: conflict.incoming, host: this.hostInfo(), choice: this.config.conflicts?.agent || "default" });
+    if (!res.ok) return { ok: false, error: res.reason };
+    conflict.proposal = { content: res.content, agent: res.agent, at: Date.now() };
+    this.persist();
+    this.changed();
+    return { ok: true, agent: res.agent };
+  }
+
+  /** Apply the stored AI proposal: snapshot first, record history, publish, offer Undo. */
+  async acceptAiProposal(id) {
+    const conflict = this.config.dotfiles.conflicts[id];
+    if (!conflict?.proposal) return { ok: false, error: `No AI proposal for ${id}.` };
+    const { content, agent } = conflict.proposal;
+    let snapshot = null;
+    if (this.paths.snapshots) {
+      snapshot = await saveSnapshot(this.paths.snapshots, "dotfiles", { files: [{ id, content: conflict.mine }] }, id).catch(() => null);
+    }
+    const res = await applyPortableDotfile({ id, content }, undefined, this.config.dotfiles.extra);
+    if (!res.ok) return res;
+    if (this.history) await this.history.record(`dotfile-${id}`, content, `resolved by ${agent}`).catch(() => {});
+    delete this.config.dotfiles.digests[id]; // publish the merged result
+    delete this.config.dotfiles.conflicts[id];
+    this.persist();
+    this.pollDotfiles();
+    this.changed();
+    this.offerUndo({ what: `dotfile ${id} (merged by ${agent})`, category: "dotfiles", snapshot, from: "your agent" });
+    return { ok: true, id, agent };
+  }
+
+  /** Resolve a recorded conflict: "mine" keeps the local file and republishes it; "theirs" takes the incoming one. */
+  async resolveDotfileConflict(id, choice) {
+    const conflict = this.config.dotfiles.conflicts[id];
+    if (!conflict) return { ok: false, error: `No conflict recorded for ${id}.` };
+    const key = `dotfile-${id}`;
+    if (choice === "theirs") {
+      const res = await applyPortableDotfile({ id, content: conflict.incoming }, undefined, this.config.dotfiles.extra);
+      if (!res.ok) return res;
+      if (this.history) await this.history.record(key, conflict.incoming, "resolved: took incoming").catch(() => {});
+    } else if (choice === "ai") {
+      const proposed = conflict.proposal ? { ok: true } : await this.proposeAiResolution(id);
+      if (!proposed.ok) return { ok: false, error: proposed.error };
+      return this.acceptAiProposal(id);
+    } else if (choice === "mine") {
+      if (this.history) await this.history.record(key, conflict.mine, "resolved: kept local").catch(() => {});
+      delete this.config.dotfiles.digests[id]; // force the poller to publish the local file
+    } else {
+      return { ok: false, error: 'Choose "mine", "theirs" or "ai".' };
+    }
+    delete this.config.dotfiles.conflicts[id];
+    this.persist();
+    this.pollDotfiles();
+    this.changed();
+    return { ok: true, id, resolved: choice };
+  }
+
+  /** Preview what the latest synced version would change in the local file. */
+  async dotfileDiff(id) {
+    const cached = this.dotfileDocsCache.get(`dotfile:${id}`);
+    if (!cached) return { ok: false, error: `No synced version of ${id} yet.` };
+    const files = await readPortableDotfiles(this.config.dotfiles);
+    const local = files.find((f) => f.id === id)?.content ?? "";
+    const base = this.history ? await this.history.last(`dotfile-${id}`).catch(() => null) : null;
+    const plan = await planDotfileApply({ local: files.find((f) => f.id === id)?.content ?? null, remote: cached.payload.content, base, host: this.hostInfo() });
+    const diff = await (this.history || new ConfigHistory("/nonexistent")).diff(local, plan.content);
+    return { ok: true, id, action: plan.action, diff };
+  }
+
   /** "Applied X from <device>. Undo": a notification button that restores the pre-apply snapshot. */
   async offerUndo({ what, category, snapshot, from }) {
     if (!snapshot?.id || this.config.notify?.undo === false) return "";
@@ -1697,6 +1854,8 @@ export class SyncEngine {
           if (prev && prev.digest === item.digest) continue;
           const updatedAt = Date.now();
           this.config.dotfiles.digests[item.id] = { digest: item.digest, updatedAt };
+          // What we publish is what the others will treat as the last common version.
+          if (this.history) await this.history.record(`dotfile-${item.id}`, item.content, "published").catch(() => {});
           const payload = { ...item, updatedAt };
           this.dotfileDocsCache.set(docId, { payload, updatedAt });
           this.publishNow(docId, payload, updatedAt);

@@ -735,6 +735,37 @@ async function handleCommand(command) {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
       }
+      case "dotfiles.conflicts": {
+        const list = Object.entries(config.dotfiles.conflicts).map(([cid, c]) => ({ id: cid, from: c.from, at: c.at, proposal: c.proposal ? { agent: c.proposal.agent, at: c.proposal.at } : null }));
+        return { id, ok: true, data: { conflicts: list, ai: config.conflicts.ai, agent: config.conflicts.agent } };
+      }
+      case "dotfiles.resolve": {
+        return { id, ...(await engine.resolveDotfileConflict(String(command.target || ""), String(command.choice || ""))) };
+      }
+      case "dotfiles.accept": {
+        return { id, ...(await engine.acceptAiProposal(String(command.target || ""))) };
+      }
+      case "dotfiles.diff": {
+        return { id, ...(await engine.dotfileDiff(String(command.target || ""))) };
+      }
+      case "dotfiles.history": {
+        const target = String(command.target || "");
+        const entries = engine.history ? await engine.history.log(`dotfile-${target}`, 20) : [];
+        return { id, ok: true, data: { id: target, history: entries } };
+      }
+      case "dotfiles.ai": {
+        if (command.mode !== undefined) {
+          if (!["off", "ask", "auto"].includes(command.mode)) return { id, ok: false, error: "Mode must be off, ask or auto." };
+          config.conflicts.ai = command.mode;
+        }
+        if (command.agent !== undefined) {
+          if (!["default", "claude", "codex", "opencode"].includes(command.agent)) return { id, ok: false, error: "Agent must be default, claude, codex or opencode." };
+          config.conflicts.agent = command.agent;
+        }
+        saveConfig(config);
+        broadcastStatus();
+        return { id, ok: true, data: { ai: config.conflicts.ai, agent: config.conflicts.agent } };
+      }
       case "session.auto": {
         if (command.enabled !== undefined) config.session.autoPush = command.enabled === true;
         if (command.notify !== undefined) config.notify.sessions = command.notify === true;
