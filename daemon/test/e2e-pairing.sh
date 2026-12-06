@@ -62,4 +62,10 @@ cli A inventory list | grep -q '"device": "desktop"' || fail "paired desktop's d
 cli A pair enforce on | grep -q '"ok": true' || fail "enforce"
 cli A pair revoke "$bnpub" | grep -q '"ok": true' || fail "revoke"
 cli A pair | grep -q "$bnpub" && fail "revoked npub still listed"
+# the cut-off must hold after both daemons restart
+for d in A B; do run $d node "$repo/daemon/sync-daemon.mjs" --stop; done; sleep 2
+(run A node "$repo/daemon/sync-daemon.mjs" >"$T/A2.log" 2>&1 &); sleep 2
+(run B node "$repo/daemon/sync-daemon.mjs" >"$T/B2.log" 2>&1 &); sleep 8
+st=$(cli B status)
+echo "$st" | grep -qiE 'auth-required|restricted|not authorised' || fail "revoked desktop was not refused by the relay: $(echo "$st" | grep -i error | head -3)"
 echo "ok - paired by npub: no nsec pasted, key wrapped to the npub, only the named host accepted, enforce+revoke accepted"
