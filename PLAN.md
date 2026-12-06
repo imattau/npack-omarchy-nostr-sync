@@ -125,7 +125,7 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
 ## Phase 3: Reachability and trust
 
 - [x] Extra relays (`relay mirror add|remove <wss://…>`, max 5, `mirror.mjs`): same ciphertext published to every relay and subscribed from each; LAN stays primary. Persistent outbox (`outbox.mjs`, newest event per document per relay) drains on reconnect. Tested against a real relay that starts late (unit level); not tested through two full daemons or over the internet.
-- [x] Pairing by npub (`pairing.mjs`): the new desktop shows its machine npub; `pair add <npub>` on the host publishes the group key wrapped (NIP-44) to it, signed by the host; `pair join <ws-url> <host-npub>` accepts only a wrap from that host. Paired desktops authenticate to the relay with their own machine key; `pair enforce on` closes the relay to the shared group key, and `pair revoke <npub>` removes a device's relay access. Two-daemon e2e: `test/e2e-pairing.sh`. LIMITS: the group key is still shared, so a revoked desktop keeps what it already holds and can read ciphertext from any other relay; true revocation needs a new group identity (not built). The e2e restarts both daemons after enforce+revoke and confirms the revoked desktop is refused by the relay. Existing desktops must re-pair before you turn enforcement on.
+- [x] Pairing by npub (`pairing.mjs`): the new desktop shows its machine npub; `pair add <npub>` on the host publishes the group key wrapped (NIP-44) to it, signed by the host; `pair join <ws-url> <host-npub>` accepts only a wrap from that host. Paired desktops authenticate to the relay with their own machine key; `pair enforce on` closes the relay to the shared group key, and `pair revoke <npub>` removes a device's relay access. Two-daemon e2e: `test/e2e-pairing.sh`. LIMITS: the group key is still shared, so a revoked desktop keeps what it already holds and can read ciphertext from any other relay; `pair rotate` (after `revoke`) moves the group to a new identity wrapped only to still-paired desktops; paired desktops follow automatically, a revoked one stays on the old key and is locked out of the relay (e2e: `test/e2e-rotate.sh`). Rotation does not un-read what the revoked desktop already copied. The e2e restarts both daemons after enforce+revoke and confirms the revoked desktop is refused by the relay. Existing desktops must re-pair before you turn enforcement on.
 - [x] NIP-42 relay auth, opt-in (`relay.requireAuth: true` in config.json on the host; no CLI toggle, needs a daemon restart). Clients prove they hold a group identity key; relay refuses EVENT/REQ until then. Off by default because older desktops cannot answer the challenge. Tested at relay level and in a two-daemon e2e with AUTH=1. Anyone with the group key still passes: this is not per-device.
 - [x] Hybrid logical clocks (`hlc.mjs`) for store writes: a write after seeing a remote one always orders after it, and a peer >24 h ahead is ignored. Writes carry the version they replaced, so concurrent edits are detected, both values kept (`store conflicts|resolve`), newer wins meanwhile; shown in the Parity & Conflicts tab. Old clients (no parent) fall back to plain LWW. Limit: a machine with a wrong clock can still win a *concurrent* edit; the conflict is recorded so nothing is lost.
 
@@ -144,3 +144,14 @@ Do this before relying on the plugin off-LAN.
 1. Home LAN only, or remote too? (decides when Phase 3 lands)
 2. Is session resume or fresh-machine parity the bigger pain?
 3. Comfortable with a VPS/public relay carrying ciphertext?
+
+## Final status (2026-12-06)
+
+Built and tested: everything above marked [x]. Panel: Sessions tab, "Parity, Pairing & Conflicts" tab (parity, conflicts, store conflicts, pairing with add/revoke/rotate, clipboard switches).
+
+Deliberately not built:
+- Omarchy menu entry (a documented hotkey instead; the plugin does not edit bindings).
+- ncc-browser tab transfer (needs a tab API this plugin does not have).
+- ngit transport (research only; repos are public by default, NIP-34 is a draft).
+
+Known limits: QML click handlers and visuals were never exercised by a person; real resume and real installs were never run on hardware; the cross-desktop flows were tested with fake desktops on one machine, not across two real ones; npack must ship `packaging/` for atomic activation to survive `npack update`.
