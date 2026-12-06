@@ -120,7 +120,35 @@ export const diffIsEmpty = (d) => !d.packages.native.length && !d.packages.aur.l
  * Commands that would bring this desktop level. Each is an argv array (never a
  * shell string); anything that fails validation is reported, not run.
  */
-export function installPlan(diff, { sources = {} } = {}) {
+/** Parse `pacman -Qi`/`-Si`/`yay -Si` output into [{ name, provides, conflicts }]; version constraints are stripped. */
+export function parsePackageInfo(text) {
+  const list = (value) => (/^None$/i.test(value.trim()) ? [] : value.trim().split(/\s+/).map((v) => v.replace(/[<>=].*$/, "")).filter(Boolean));
+  const out = [];
+  for (const block of String(text || "").split(/\n\s*\n/)) {
+    const field = (name) => new RegExp(`^${name}\\s*:\\s*(.*)$`, "m").exec(block)?.[1] || "";
+    const name = field("Name").trim();
+    if (!name) continue;
+    out.push({ name, provides: list(field("Provides")), conflicts: list(field("Conflicts With")) });
+  }
+  return out;
+}
+
+/**
+ * Which installed package would block `candidate`: one it names in Conflicts With (by name or by what it
+ * provides), or one that names the candidate. Returns that package's name, or "".
+ */
+export function blockingPackage(candidate, installed) {
+  const mine = new Set([candidate.name, ...candidate.provides]);
+  for (const pkg of installed) {
+    if (pkg.name === candidate.name) continue;
+    const theirs = new Set([pkg.name, ...pkg.provides]);
+    if (candidate.conflicts.some((c) => theirs.has(c))) return pkg.name;
+    if (pkg.conflicts.some((c) => mine.has(c))) return pkg.name;
+  }
+  return "";
+}
+
+export function installPlan(diff, { sources = {}, blocked = {} } = {}) {
   const commands = [];
   const rejected = [];
   // One command per package: a package that is missing or conflicts must not take the rest down with it.
@@ -128,6 +156,7 @@ export function installPlan(diff, { sources = {} } = {}) {
   // native vs AUR does not carry over (a package in its repo can be AUR-only here).
   const add = (pkg, preferred) => {
     if (!isPackageName(pkg)) { rejected.push(`package ${JSON.stringify(pkg)}`); return; }
+    if (blocked[pkg]) { rejected.push(`package ${pkg} (conflicts with ${blocked[pkg]}, which is installed here)`); return; }
     const where = sources[pkg] || preferred;
     if (where === "none") { rejected.push(`package ${pkg} (not found in this desktop's repos or the AUR)`); return; }
     commands.push({ label: pkg, argv: [where === "aur" ? "omarchy-pkg-aur-add" : "omarchy-pkg-add", pkg] });
