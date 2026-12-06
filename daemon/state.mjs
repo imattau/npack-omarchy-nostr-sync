@@ -237,6 +237,7 @@ export function migrateConfig(input) {
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
   config.storeConflicts = config.storeConflicts && typeof config.storeConflicts === "object" ? config.storeConflicts : {};
+  if (!Array.isArray(config.activity)) config.activity = [];
   config.clock = Number.isFinite(config.clock) ? config.clock : 0;
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])

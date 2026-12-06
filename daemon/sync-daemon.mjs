@@ -754,6 +754,12 @@ async function handleCommand(command) {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
       }
+      case "activity.list": {
+        return { id, ok: true, data: { activity: config.activity.map((a, i) => ({ index: i, ...a })) } };
+      }
+      case "activity.undo": {
+        return { id, ...(await engine.undoActivity(Number(command.index) || 0)) };
+      }
       case "relay.mirrors": {
         const url = String(command.url || "").trim().replace(/\/+$/, "");
         if (command.action === "add" || command.action === "remove") {

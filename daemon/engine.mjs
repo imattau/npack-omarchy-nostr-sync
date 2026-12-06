@@ -1528,7 +1528,25 @@ export class SyncEngine {
   }
 
   /** "Applied X from <device>. Undo": a notification button that restores the pre-apply snapshot. */
+  /** Short ring of "what changed, from where" shown by `activity`. Written before the notification so it survives ignoring it. */
+  recordActivity({ what, category, snapshot, from }) {
+    const list = Array.isArray(this.config.activity) ? this.config.activity : [];
+    list.unshift({ at: Date.now(), what: String(what).slice(0, 120), category, from: String(from || "").slice(0, 60), snapshot: snapshot?.id || "" });
+    this.config.activity = list.slice(0, 50);
+    this.persist();
+  }
+
+  async undoActivity(index = 0) {
+    const entry = (this.config.activity || [])[index];
+    if (!entry) return { ok: false, error: "No such activity." };
+    if (!entry.snapshot) return { ok: false, error: "That change has no snapshot to restore." };
+    const res = await this.restoreSnapshot(entry.category, entry.snapshot).catch((e) => ({ ok: false, error: String(e.message || e) }));
+    if (res.ok) { this.config.activity[index].undone = true; this.persist(); }
+    return res;
+  }
+
   async offerUndo({ what, category, snapshot, from }) {
+    this.recordActivity({ what, category, snapshot, from });
     if (!snapshot?.id || this.config.notify?.undo === false) return "";
     const choice = await notifyWithActions({
       title: `Applied ${what} from ${from || "another desktop"}`,

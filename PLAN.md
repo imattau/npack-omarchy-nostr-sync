@@ -135,9 +135,10 @@ Do this before relying on the plugin off-LAN.
 
 ## Phase 4: Polish
 
-- Activity feed (what changed, from where, Undo).
+- [x] Activity feed: `activity` / `activity undo [n]` (last 50 applied changes with snapshot-backed undo). CLI only, no panel view.
 - Opt-in live clipboard sync.
-- Omarchy menu entry.
+- [x] Hotkey documented in README (not auto-installed). No Omarchy menu entry.
+- [ ] Opt-in live clipboard sync: not built.
 - "Welcome back" / "parked" notifications tied to lock and unlock.
 
 ## Open questions

@@ -125,6 +125,7 @@ omarchy-nostr-sync dotfiles ai off|ask|auto [default|claude|codex|opencode]
 omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
 omarchy-nostr-sync session push [note] | list | show <device> | resume [device] [--dry-run] | auto on|off
 omarchy-nostr-sync relay mirror [add|remove <wss://relay>]   # extra relays carrying the same ciphertext; queued while offline
+omarchy-nostr-sync activity | activity undo [index]   # what other desktops changed here, with undo
 omarchy-nostr-sync inventory push | list | diff [device] | install [device] [--only=packages,aur,webapps,themes] [--yes]
 omarchy-nostr-sync profile | profile tag add|remove <tag> | profile exclude add|remove packages|webapps|themes <value> | profile system on|off
 omarchy-nostr-sync sync-now
@@ -172,3 +173,10 @@ omarchy agent look plugin ..
 The tests pin the cryptography against published vectors (BIP-340 and NIP-44 v2), exercise the relay, and run two engines that exchange an encrypted store document and an unrelated engine that cannot read it.
 
 `OMARCHY_SYNC_DRY_RUN=1` makes look/agent application a no-op, for tests. `OMARCHY_SYNC_SOCKET` overrides the control socket path.
+
+## Send to another desktop from a keybinding
+
+No binding is added for you. To send this desktop's session on a key, add to
+`~/.config/hypr/bindings.conf`:
+
+    bindd = SUPER ALT, S, Send session to other desktops, exec, omarchy-nostr-sync session push
