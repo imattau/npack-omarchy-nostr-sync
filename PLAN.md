@@ -74,7 +74,7 @@ Not built yet:
 - [x] Repo state transfer on resume: session push attaches a handoff per dirty/unpushed repo; resume applies it before launching, only to a clean checkout. e2e: `test/e2e-session-repos.sh`.
 - [x] Auto-push on lock/suspend (opt-in `session auto on`), "Continue from <device>?" notification with a Continue button (fresh sessions only), "Welcome back" on unlock. Hotkey/menu: see Phase 4.
 - [x] Sessions tab: list, Send my session, Continue, auto-push and notify toggles (loads clean; not visually verified).
-- [ ] Real (non-dry-run) resume has not been exercised on a live desktop.
+- [~] Real two-desktop session crossing verified (2026-12-06): the other desktop's session arrived and `session resume --dry-run` planned it. Its only window was `org.omarchy.agent` with no shell or watched program found, so the plan had no actions; a real resume (opening terminals) has still not been exercised. Open question: why the capture found no processes inside the agent window.
 - [x] Decision: transcripts are NOT synced (large, private). Resume uses `--resume <id>` only if the transcript exists here, otherwise starts a fresh `claude` in the same directory.
 - [x] Window floating/size captured (informational; not re-applied).
 - [ ] ncc-browser tabs: not built.
