@@ -2253,8 +2253,15 @@ export class SyncEngine {
     const why = clipboardRefusal(text, types);
     if (why) return why;
     this.lastClipboard = text;
-    const at = Date.now();
-    this.publishNow(`clipboard:${this.config.deviceName}`, { text, at, device: this.config.deviceName }, this.clock.tick());
+    // Nostr timestamps are whole seconds and the relay keeps one event per document: two copies in the
+    // same second could swap places. Space publishes 1.1 s apart; a newer copy replaces a pending one.
+    const wait = Math.max(0, (this.lastClipboardPublish || 0) + 1100 - Date.now());
+    clearTimeout(this.clipboardTimer);
+    this.clipboardTimer = setTimeout(() => {
+      this.lastClipboardPublish = Date.now();
+      this.publishNow(`clipboard:${this.config.deviceName}`, { text, at: Date.now(), device: this.config.deviceName }, this.clock.tick());
+    }, wait);
+    this.clipboardTimer.unref?.();
     return "";
   }
 
