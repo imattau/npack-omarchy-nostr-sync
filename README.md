@@ -105,6 +105,8 @@ omarchy-nostr-sync device "Laptop"
 omarchy-nostr-sync invite
 omarchy-nostr-sync join <nsec> [ws://relay:7777] [label]
 omarchy-nostr-sync relay auto | host | join [url] | off | port 7777 | autoconnect on|off
+omarchy-nostr-sync relay remote <wss-url> [https-blossom-url]
+omarchy-nostr-sync relay off-lan on|off
 omarchy-nostr-sync identity generate "Work key"
 omarchy-nostr-sync identity import <nsec> "Label"
 omarchy-nostr-sync identity default <pubkey>
@@ -115,6 +117,11 @@ omarchy-nostr-sync store get notes:todo
 omarchy-nostr-sync store list
 omarchy-nostr-sync look push | apply
 omarchy-nostr-sync apply-bar
+omarchy-nostr-sync blob put <file> | get <sha256> <out> [key iv tag] | list
+omarchy-nostr-sync snapshot list [look|ai-configs|dotfiles] | restore <category> <id>
+omarchy-nostr-sync drop clip | file <path> | screenshot | pull [id] [--copy] | list | clear
+omarchy-nostr-sync dotfiles apply
+omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
 omarchy-nostr-sync sync-now
 ```
 

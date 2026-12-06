@@ -45,7 +45,55 @@ function commandFromArgv(argv) {
     if (action === "autoconnect" || action === "auto-connect") {
       return { cmd: "relay.set", autoConnect: rest[0] === "on" || rest[0] === "true" };
     }
+    if (action === "off-lan" || action === "offlan") {
+      return { cmd: "relay.set", offLanFallback: rest[0] === "on" || rest[0] === "true" };
+    }
+    if (action === "remote") {
+      return {
+        cmd: "relay.set",
+        remoteUrl: rest[0] || "",
+        ...(rest[1] ? { remoteBlossomUrl: rest[1] } : {}),
+      };
+    }
     return { cmd: "status" };
+  }
+  if (group === "blob") {
+    if (action === "list") return { cmd: "blob.list" };
+    if (action === "put") return { cmd: "blob.put", path: rest[0] || "" };
+    if (action === "get") {
+      return {
+        cmd: "blob.get",
+        sha256: rest[0] || "",
+        outPath: rest[1] || "",
+        key: rest[2] || "",
+        iv: rest[3] || "",
+        tag: rest[4] || "",
+      };
+    }
+  }
+  if (group === "snapshot" || group === "snapshots") {
+    if (action === "list") return { cmd: "snapshot.list", category: rest[0] || "" };
+    if (action === "restore") return { cmd: "snapshot.restore", category: rest[0] || "", snapshotId: rest[1] || "" };
+  }
+  if (group === "drop") {
+    if (action === "clip" || action === "clipboard") return { cmd: "drop.clip" };
+    if (action === "file") return { cmd: "drop.file", path: rest[0] || "" };
+    if (action === "screenshot" || action === "shot") return { cmd: "drop.screenshot" };
+    if (action === "pull") {
+      const copy = rest.includes("--copy");
+      const args = rest.filter((a) => a !== "--copy");
+      return { cmd: "drop.pull", dropId: args[0] || "", copy };
+    }
+    if (action === "clear") return { cmd: "drop.clear" };
+    return { cmd: "drop.list" };
+  }
+  if (group === "dotfiles") {
+    if (action === "apply") return { cmd: "dotfiles.apply" };
+  }
+  if (group === "handoff") {
+    if (action === "push") return { cmd: "handoff.push", repoPath: rest[0] || process.cwd(), note: rest.slice(1).join(" ") };
+    if (action === "pull") return { cmd: "handoff.pull", handoffId: rest[0] || "", repoPath: rest[1] || process.cwd() };
+    return { cmd: "handoff.list" };
   }
   if (group === "store" || group === "kv") {
     if (action === "list") return { cmd: "store.list" };

@@ -28,6 +28,8 @@ Item {
   readonly property var relay: status && status.relay ? status.relay : ({})
   readonly property var sync: status && status.sync ? status.sync : ({})
   readonly property var blossom: status && status.blossom ? status.blossom : ({})
+  readonly property var drops: status && status.drops ? status.drops : []
+  readonly property var notify: status && status.notify ? status.notify : ({})
   readonly property var identities: status && status.identities ? status.identities : []
   readonly property var discovered: relay && relay.discovered ? relay.discovered : []
   readonly property var peerList: status && status.peers && status.peers.list ? status.peers.list : []
@@ -69,6 +71,8 @@ Item {
   property string selectedRelay: ""
   property string renameTarget: ""
   property string renameLabel: ""
+  property string remoteUrlDraft: ""
+  property string remoteBlossomDraft: ""
 
   readonly property string errorText: String(
     root.actionError
@@ -883,6 +887,139 @@ Item {
                 }
               }
             }
+            // Card: LAN Drop
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.sync.drop === true
+
+              Item {
+                width: parent.width
+                height: Math.max(dropHeader.implicitHeight, dropActionsRow.implicitHeight)
+
+                PanelSectionHeader {
+                  id: dropHeader
+                  text: strings.t("drop.title")
+                  foreground: root.fg
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Row {
+                  id: dropActionsRow
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(4)
+
+                  Button {
+                    text: strings.t("drop.sendClip")
+                    foreground: root.fg
+                    bordered: true
+                    fontSize: Style.font.caption
+                    horizontalPadding: Style.space(7)
+                    verticalPadding: Style.space(2)
+                    onClicked: root.request("drop.clip")
+                  }
+
+                  Button {
+                    text: strings.t("drop.sendShot")
+                    foreground: root.fg
+                    bordered: true
+                    fontSize: Style.font.caption
+                    horizontalPadding: Style.space(7)
+                    verticalPadding: Style.space(2)
+                    onClicked: root.request("drop.screenshot")
+                  }
+
+                  Button {
+                    visible: root.drops.length > 0
+                    text: strings.t("drop.clear")
+                    foreground: root.muted
+                    fontSize: Style.font.caption
+                    horizontalPadding: Style.space(6)
+                    verticalPadding: Style.space(2)
+                    onClicked: root.request("drop.clear")
+                  }
+                }
+              }
+
+              Repeater {
+                model: root.drops.slice(0, 3)
+                delegate: Rectangle {
+                  required property var modelData
+                  width: parent.width
+                  height: dropItemRow.implicitHeight + Style.space(10)
+                  radius: Style.cornerRadius
+                  color: root.surface
+
+                  Row {
+                    id: dropItemRow
+                    x: Style.space(10)
+                    width: parent.width - Style.space(20)
+                    spacing: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Column {
+                      width: Math.max(0, parent.width - dropBtns.width - Style.space(8))
+                      spacing: 0
+
+                      PlainText {
+                        width: parent.width
+                        text: modelData.kind === "text" && modelData.preview ? modelData.preview : (modelData.name || "drop")
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        elide: Text.ElideRight
+                      }
+
+                      PlainText {
+                        width: parent.width
+                        text: (modelData.sender || strings.t("connections.desktop")) + " · " + root.formatBytes(modelData.size || 0)
+                        color: root.faint
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                    }
+
+                    Row {
+                      id: dropBtns
+                      spacing: Style.space(4)
+                      anchors.verticalCenter: parent.verticalCenter
+
+                      Button {
+                        text: strings.t("drop.copy")
+                        foreground: root.accent
+                        bordered: true
+                        fontSize: Style.font.caption
+                        horizontalPadding: Style.space(6)
+                        verticalPadding: Style.space(2)
+                        onClicked: root.request("drop.pull", { dropId: modelData.id, copy: true })
+                      }
+
+                      Button {
+                        text: strings.t("drop.save")
+                        foreground: root.fg
+                        bordered: true
+                        fontSize: Style.font.caption
+                        horizontalPadding: Style.space(6)
+                        verticalPadding: Style.space(2)
+                        onClicked: root.request("drop.pull", { dropId: modelData.id, copy: false })
+                      }
+                    }
+                  }
+                }
+              }
+
+              PlainText {
+                visible: root.drops.length === 0
+                width: parent.width
+                text: strings.t("drop.empty")
+                color: root.faint
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
           }
 
           // ------------------------------------------------------ tab: sharing
@@ -1099,6 +1236,152 @@ Item {
                   horizontalPadding: Style.space(8)
                   verticalPadding: Style.space(3)
                   onClicked: root.request("blossom.clear")
+                }
+              }
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.customThemes")
+              description: strings.t("sharing.customThemesDescription")
+              checked: root.sync.customThemes === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              descriptionSize: Style.font.caption
+              onClicked: root.request("sync.set", { key: "customThemes", value: !(root.sync.customThemes === true) })
+            }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.customPlugins")
+              description: strings.t("sharing.customPluginsDescription")
+              checked: root.sync.customPlugins === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              descriptionSize: Style.font.caption
+              onClicked: root.request("sync.set", { key: "customPlugins", value: !(root.sync.customPlugins === true) })
+            }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.mcpConfigs")
+              description: strings.t("sharing.mcpConfigsDescription")
+              checked: root.sync.mcpConfigs === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              descriptionSize: Style.font.caption
+              onClicked: root.request("sync.set", { key: "mcpConfigs", value: !(root.sync.mcpConfigs === true) })
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              Toggle {
+                width: parent.width
+                label: strings.t("sharing.dotfiles")
+                description: strings.t("sharing.dotfilesDescription")
+                checked: root.sync.dotfiles === true
+                foreground: root.fg
+                accent: root.accent
+                titleSize: Style.font.bodySmall
+                descriptionSize: Style.font.caption
+                onClicked: root.request("sync.set", { key: "dotfiles", value: !(root.sync.dotfiles === true) })
+              }
+
+              Button {
+                visible: root.sync.dotfiles === true
+                text: strings.t("sharing.applyDotfiles")
+                iconText: root.sync.applyDotfiles === true ? "󰄬" : "󰄱"
+                foreground: root.sync.applyDotfiles === true ? root.accent : root.fg
+                bordered: true
+                fontSize: Style.font.caption
+                iconSize: Style.font.bodySmall
+                horizontalPadding: Style.space(8)
+                verticalPadding: Style.space(3)
+                onClicked: root.request("sync.set", { key: "applyDotfiles", value: !(root.sync.applyDotfiles === true) })
+              }
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.notifyDrops")
+              checked: root.notify.drops === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              onClicked: root.request("notify.set", { key: "drops", value: !(root.notify.drops === true) })
+            }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("sharing.notifyPeers")
+              checked: root.notify.peers === true
+              foreground: root.fg
+              accent: root.accent
+              titleSize: Style.font.bodySmall
+              onClicked: root.request("notify.set", { key: "peers", value: !(root.notify.peers === true) })
+            }
+
+            PanelSeparator { foreground: root.fg }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Toggle {
+                width: parent.width
+                label: strings.t("sharing.offLan")
+                description: strings.t("sharing.offLanDescription")
+                checked: root.relay.offLanFallback === true
+                foreground: root.fg
+                accent: root.accent
+                titleSize: Style.font.bodySmall
+                descriptionSize: Style.font.caption
+                onClicked: root.request("relay.set", { offLanFallback: !(root.relay.offLanFallback === true) })
+              }
+
+              Column {
+                width: parent.width
+                spacing: Style.space(4)
+                visible: root.relay.offLanFallback === true
+
+                TextField {
+                  width: parent.width
+                  text: root.remoteUrlDraft || (root.relay.remoteUrl || "")
+                  placeholderText: strings.t("sharing.remoteRelayPlaceholder")
+                  foreground: root.fg
+                  verticalPadding: Style.space(4)
+                  onTextChanged: root.remoteUrlDraft = text
+                }
+
+                TextField {
+                  width: parent.width
+                  text: root.remoteBlossomDraft || (root.relay.remoteBlossomUrl || "")
+                  placeholderText: strings.t("sharing.remoteBlossomPlaceholder")
+                  foreground: root.fg
+                  verticalPadding: Style.space(4)
+                  onTextChanged: root.remoteBlossomDraft = text
+                }
+
+                Button {
+                  text: strings.t("sharing.saveRemote")
+                  foreground: root.fg
+                  bordered: true
+                  fontSize: Style.font.caption
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(3)
+                  onClicked: root.request("relay.set", {
+                    remoteUrl: root.remoteUrlDraft || (root.relay.remoteUrl || ""),
+                    remoteBlossomUrl: root.remoteBlossomDraft || (root.relay.remoteBlossomUrl || ""),
+                  })
                 }
               }
             }

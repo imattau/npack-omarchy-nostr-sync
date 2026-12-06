@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
+import tls from "node:tls";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME = 1_500_000;
@@ -310,14 +311,18 @@ export function connectWebSocket(url, { timeoutMs = 8000 } = {}) {
       reject(new Error("invalid relay URL"));
       return;
     }
-    if (parsed.protocol !== "ws:") {
-      reject(new Error("only ws:// relay URLs are supported"));
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+      reject(new Error("only ws:// or wss:// relay URLs are supported"));
       return;
     }
-    const port = Number(parsed.port || 80);
+    const isTls = parsed.protocol === "wss:";
+    const port = Number(parsed.port || (isTls ? 443 : 80));
     const host = parsed.hostname;
     const key = randomBytes(16).toString("base64");
-    const socket = net.connect({ host, port });
+    const socket = isTls
+      ? tls.connect({ host, port, servername: host })
+      : net.connect({ host, port });
+    const connectEvent = isTls ? "secureConnect" : "connect";
     const connection = new WebSocketConnection(socket, { masked: true, deferData: true });
     const timer = setTimeout(() => {
       socket.destroy();
@@ -367,7 +372,7 @@ export function connectWebSocket(url, { timeoutMs = 8000 } = {}) {
       clearTimeout(timer);
       socket.off("data", onInitialData);
       socket.off("error", onInitialError);
-      socket.off("connect", onConnect);
+      socket.off(connectEvent, onConnect);
       if (error) reject(error);
     }
 
@@ -391,7 +396,7 @@ export function connectWebSocket(url, { timeoutMs = 8000 } = {}) {
       socket.on("data", onInitialData);
     }
 
-    socket.once("connect", onConnect);
+    socket.once(connectEvent, onConnect);
     socket.once("error", onInitialError);
   });
 }

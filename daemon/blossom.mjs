@@ -204,7 +204,14 @@ export class BlossomStore {
     this.allowedPubkeys = allowedPubkeys;
     this.log = log;
     this.entries = new Map(); // sha256 -> { sha256, size, type, pubkey, uploaded, lastAccess }
+    this.pinned = new Set();
     this.saveTimer = null;
+  }
+
+  setPinned(shaSet) {
+    this.pinned = new Set(
+      [...(shaSet || [])].filter((s) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s)),
+    );
   }
 
   setEnabled(enabled) {
@@ -320,9 +327,15 @@ export class BlossomStore {
     let total = 0;
     for (const entry of this.entries.values()) total += entry.size;
     if (total <= this.maxBytes) return;
+    // Evict unpinned blobs before pinned ones, oldest access first within each tier.
     const ordered = [...this.entries.values()]
       .filter((entry) => entry.sha256 !== keepSha256)
-      .sort((a, b) => (a.lastAccess || 0) - (b.lastAccess || 0));
+      .sort((a, b) => {
+        const aPinned = this.pinned.has(a.sha256) ? 1 : 0;
+        const bPinned = this.pinned.has(b.sha256) ? 1 : 0;
+        if (aPinned !== bPinned) return aPinned - bPinned;
+        return (a.lastAccess || 0) - (b.lastAccess || 0);
+      });
     for (const entry of ordered) {
       if (total <= this.maxBytes) break;
       this.entries.delete(entry.sha256);
@@ -535,4 +548,18 @@ export async function downloadBlob({ baseUrl, sha256, secret, timeoutMs = 15000 
   const actual = sha256Hex(response.body);
   if (actual !== sha256) throw new Error("Blossom integrity check failed (sha256 mismatch)");
   return response.body;
+}
+
+export async function listBlobs({ baseUrl, pubkey, secret, timeoutMs = 15000 }) {
+  const url = `${baseUrl.replace(/\/$/, "")}/list/${pubkey}`;
+  const auth = buildNip98Header({ url, method: "GET", secret });
+  const response = await httpRequest(url, {
+    method: "GET",
+    headers: { Authorization: auth },
+    timeoutMs,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`Blossom list failed (${response.status}): ${response.body.toString("utf8").slice(0, 200)}`);
+  }
+  return JSON.parse(response.body.toString("utf8"));
 }

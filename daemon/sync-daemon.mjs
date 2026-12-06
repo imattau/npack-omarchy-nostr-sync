@@ -7,14 +7,23 @@
 // and exits with the shell.
 
 import net from "node:net";
-import { unlink, chmod, stat, rename, appendFile, mkdir } from "node:fs/promises";
+import { unlink, chmod, stat, rename, appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { networkInterfaces, hostname } from "node:os";
 
 import { loadConfig, writeJson, paths as dataPaths, socketPath, normalizeDeviceName, findIdentity, publicIdentity } from "./state.mjs";
 import { decodeNsec, encodeNsec, encodeNpub, getPublicKey } from "./nostr.mjs";
 import { Relay } from "./relay.mjs";
-import { BlossomStore, deriveBlossomUrl } from "./blossom.mjs";
+import {
+  BlossomStore,
+  deriveBlossomUrl,
+  encryptBlob,
+  decryptBlob,
+  uploadBlob,
+  downloadBlob,
+  mimeForPath,
+  MAX_BLOB_BYTES,
+} from "./blossom.mjs";
 import { createWebSocketServer } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
 import { SyncEngine } from "./engine.mjs";
@@ -118,6 +127,35 @@ function statusSnapshot() {
     url: relayHandle && blossom && blossom.enabled
       ? `http://${lanAddress()}:${config.relay.port}`
       : (blossomStats.enabled ? deriveBlossomUrl(snapshot.relay.url) : ""),
+  };
+  snapshot.notify = { ...(config.notify || {}) };
+  snapshot.drops = (config.drop?.history || []).map((item) => ({
+    id: item.id,
+    kind: item.kind,
+    name: item.name,
+    mime: item.mime,
+    size: item.size,
+    sender: item.sender,
+    createdAt: item.createdAt,
+    preview: typeof item.text === "string" ? item.text.slice(0, 120) : "",
+    hasBlob: !!item.blob,
+  }));
+  snapshot.handoffs = (config.handoff?.history || []).map((item) => ({
+    id: item.id,
+    repoName: item.repoName,
+    branch: item.branch,
+    head: item.head,
+    note: item.note,
+    sender: item.sender,
+    createdAt: item.createdAt,
+    untrackedCount: item.untrackedCount || 0,
+    patchBytes: item.patchBytes || 0,
+  }));
+  snapshot.dotfiles = {
+    hyprBindings: config.dotfiles?.hyprBindings !== false,
+    terminals: config.dotfiles?.terminals !== false,
+    promptAndEditor: config.dotfiles?.promptAndEditor !== false,
+    lastAppliedAt: config.dotfiles?.lastAppliedAt || 0,
   };
   return snapshot;
 }
@@ -258,6 +296,17 @@ async function applyRelayMode() {
     if (relayHandle) await stopRelay();
     relayError = "";
     engine.setAutoRole(`ws://${remote.address}:${remote.port}`, false);
+  } else if (config.relay.offLanFallback && config.relay.remoteUrl) {
+    const expiresAt = deadRemotes.get(config.relay.remoteUrl);
+    if (!expiresAt || expiresAt <= Date.now()) {
+      if (relayHandle) await stopRelay();
+      relayError = "";
+      engine.setAutoRole(config.relay.remoteUrl, false);
+    } else {
+      if (relayHandle && relayHandle.port !== config.relay.port) await stopRelay();
+      await startRelay();
+      engine.setAutoRole("", true);
+    }
   } else {
     if (relayHandle && relayHandle.port !== config.relay.port) await stopRelay();
     await startRelay();
@@ -331,6 +380,9 @@ async function handleCommand(command) {
           port: command.port,
           autoDiscover: command.autoDiscover,
           autoConnect: command.autoConnect,
+          remoteUrl: command.remoteUrl,
+          remoteBlossomUrl: command.remoteBlossomUrl,
+          offLanFallback: command.offLanFallback,
         });
         if (result.restartRelay) await applyRelayMode();
         return { id, ...result, data: statusSnapshot() };
@@ -421,6 +473,147 @@ async function handleCommand(command) {
         if (blossom) await blossom.clear();
         broadcastStatus();
         return { id, ok: true, data: statusSnapshot().blossom };
+      }
+      case "blob.list": {
+        const entries = blossom
+          ? [...blossom.entries.values()].map((e) => ({
+            sha256: e.sha256,
+            size: e.size,
+            type: e.type,
+            uploaded: e.uploaded,
+            pinned: blossom.pinned.has(e.sha256),
+          }))
+          : [];
+        return { id, ok: true, data: { entries } };
+      }
+      case "blob.put": {
+        if (!blossom || !config.sync.blossom) return { id, ok: false, error: "Blossom is disabled." };
+        const filePath = String(command.path || "").trim();
+        if (!filePath) return { id, ok: false, error: "File path is required." };
+        const raw = await readFile(filePath);
+        if (raw.length > MAX_BLOB_BYTES) return { id, ok: false, error: "File exceeds 64 MiB Blossom limit." };
+        const enc = encryptBlob(raw);
+        const mime = String(command.mime || mimeForPath(filePath, "application/octet-stream"));
+        await blossom.putBuffer(enc.ciphertext, {
+          type: "application/octet-stream",
+          pubkey: config.defaultIdentity,
+        });
+        const space = engine.space();
+        const baseUrl = engine.blossomBaseUrl();
+        const isRemoteHost = !engine.autoHosting && config.relay.mode !== "host" && baseUrl;
+        if (isRemoteHost && space && space.nsec) {
+          await uploadBlob({
+            baseUrl,
+            buffer: enc.ciphertext,
+            mime: "application/octet-stream",
+            secret: space.nsec,
+          }).catch((error) => log(`blob.put remote upload skipped: ${error.message}`));
+        }
+        broadcastStatus();
+        return {
+          id,
+          ok: true,
+          data: {
+            sha256: enc.ciphertextSha256,
+            plaintextSha256: enc.plaintextSha256,
+            key: enc.keyHex,
+            iv: enc.ivHex,
+            tag: enc.tagHex,
+            size: enc.size,
+            mime,
+          },
+        };
+      }
+      case "blob.get": {
+        if (!blossom) return { id, ok: false, error: "Blossom store is unavailable." };
+        const sha256 = String(command.sha256 || "").trim().toLowerCase();
+        const outPath = String(command.outPath || "").trim();
+        if (!/^[0-9a-f]{64}$/.test(sha256)) return { id, ok: false, error: "Valid sha256 is required." };
+        if (!outPath) return { id, ok: false, error: "Output path is required." };
+        let data = await blossom.getBuffer(sha256);
+        if (!data) {
+          const space = engine.space();
+          const baseUrl = engine.blossomBaseUrl();
+          if (!baseUrl || !space || !space.nsec) return { id, ok: false, error: "Blob not found locally and no remote Blossom host is connected." };
+          data = await downloadBlob({ baseUrl, sha256, secret: space.nsec });
+          await blossom.putBuffer(data, { type: "application/octet-stream", pubkey: space.pubkey });
+        }
+        if (command.key && command.iv && command.tag) {
+          data = decryptBlob(data, {
+            keyHex: String(command.key),
+            ivHex: String(command.iv),
+            tagHex: String(command.tag),
+          });
+        }
+        await mkdir(dirname(outPath), { recursive: true });
+        await writeFile(outPath, data, { mode: 0o600 });
+        return { id, ok: true, data: { sha256, outPath, size: data.length } };
+      }
+      case "snapshot.list": {
+        const items = await engine.listSnapshots(String(command.category || ""));
+        return { id, ok: true, data: { snapshots: items } };
+      }
+      case "snapshot.restore": {
+        const result = await engine.restoreSnapshot(String(command.category || ""), String(command.snapshotId || ""));
+        return { id, ...result };
+      }
+      case "notify.set": {
+        return { id, ...engine.setNotifyOption(String(command.key || ""), command.value === true) };
+      }
+      case "drop.list": {
+        return { id, ok: true, data: { drops: statusSnapshot().drops } };
+      }
+      case "drop.clip": {
+        const result = await engine.sendDropClipboard();
+        return { id, ...result };
+      }
+      case "drop.file": {
+        const filePath = String(command.path || "").trim();
+        if (!filePath) return { id, ok: false, error: "File path is required." };
+        const result = await engine.sendDropFile(filePath);
+        return { id, ...result };
+      }
+      case "drop.screenshot": {
+        const result = await engine.sendDropLatestScreenshot();
+        return { id, ...result };
+      }
+      case "drop.pull": {
+        const result = await engine.pullDrop(String(command.dropId || ""), {
+          copy: command.copy === true,
+          outDir: String(command.outDir || ""),
+        });
+        return { id, ...result };
+      }
+      case "drop.clear": {
+        return { id, ...engine.clearDrops() };
+      }
+      case "dotfiles.apply": {
+        const result = await engine.applyDotfilesNow();
+        return { id, ...result };
+      }
+      case "dotfiles.setGroup": {
+        const group = String(command.group || "");
+        if (!["hyprBindings", "terminals", "promptAndEditor"].includes(group)) {
+          return { id, ok: false, error: "Unknown dotfiles group." };
+        }
+        config.dotfiles[group] = command.value === true;
+        saveConfig(config);
+        if (config.sync.dotfiles && config.dotfiles[group]) engine.pollDotfiles();
+        broadcastStatus();
+        return { id, ok: true };
+      }
+      case "handoff.list": {
+        return { id, ok: true, data: { handoffs: statusSnapshot().handoffs } };
+      }
+      case "handoff.push": {
+        const repoPath = String(command.repoPath || process.cwd());
+        const result = await engine.pushHandoff(repoPath, String(command.note || ""));
+        return { id, ...result };
+      }
+      case "handoff.pull": {
+        const repoPath = String(command.repoPath || process.cwd());
+        const result = await engine.pullHandoff(String(command.handoffId || ""), repoPath);
+        return { id, ...result };
       }
       case "shutdown":
         setTimeout(shutdown, 10);

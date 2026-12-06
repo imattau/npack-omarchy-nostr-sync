@@ -34,6 +34,8 @@ export function paths() {
     relayEvents: join(stateDir(), "relay-events.json"),
     blossom: join(stateDir(), "blossom"),
     wallpapers: join(stateDir(), "wallpapers"),
+    snapshots: join(stateDir(), "snapshots"),
+    drops: join(stateDir(), "drops"),
     log: join(stateDir(), "daemon.log"),
   };
 }
@@ -102,22 +104,53 @@ export function defaultConfig() {
     machine: { nsec: machine.nsec, pubkey: machine.pubkey },
     identities: [identity],
     defaultIdentity: identity.pubkey,
-    relay: { mode: "auto", port: 7777, url: "", autoDiscover: true, autoConnect: false, relayName: "" },
+    relay: {
+      mode: "auto",
+      port: 7777,
+      url: "",
+      remoteUrl: "",
+      remoteBlossomUrl: "",
+      offLanFallback: false,
+      autoDiscover: true,
+      autoConnect: false,
+      relayName: "",
+    },
     sync: {
       identities: true,
       look: true,
+      customThemes: true,
+      customPlugins: false,
       agents: true,
       aiConfigs: true,
+      mcpConfigs: true,
+      dotfiles: false,
+      drop: true,
       store: true,
       blossom: true,
       applyLook: true,
       applyAgents: true,
       applyAiConfigs: true,
+      applyDotfiles: false,
       autoApplyBarLayout: false,
+      autoCopyDrops: false,
+    },
+    notify: {
+      drops: true,
+      peers: false,
+      updates: false,
+    },
+    dotfiles: {
+      hyprBindings: true,
+      terminals: true,
+      promptAndEditor: true,
+      lastAppliedAt: 0,
+      digests: {},
     },
     look: { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null },
     agents: { lastAppliedAt: 0, lastRewireAt: 0 },
     aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
+    drop: { history: [] },
+    handoff: { history: [] },
     store: {},
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -139,23 +172,38 @@ export function migrateConfig(input) {
   config.version = 1;
   config.deviceName = normalizeDeviceName(config.deviceName);
   config.relay = {
-    mode: "host", port: 7777, url: "", autoDiscover: true,
+    mode: "host", port: 7777, url: "", remoteUrl: "", remoteBlossomUrl: "", offLanFallback: false, autoDiscover: true,
     // Off by default: a discovered relay is only joined automatically when
     // the user asks for it, and only if it advertises the same sync identity.
     autoConnect: false, relayName: "",
     ...(config.relay || {}),
   };
   config.relay.autoConnect = config.relay.autoConnect === true;
+  config.relay.offLanFallback = config.relay.offLanFallback === true;
+  config.relay.remoteUrl = typeof config.relay.remoteUrl === "string" ? config.relay.remoteUrl.trim() : "";
+  config.relay.remoteBlossomUrl = typeof config.relay.remoteBlossomUrl === "string" ? config.relay.remoteBlossomUrl.trim() : "";
   config.relay.port = sanitizeRelayPort(config.relay.port);
   if (!["auto", "host", "join", "off"].includes(config.relay.mode)) config.relay.mode = "auto";
   config.sync = {
-    identities: true, look: true, agents: true, aiConfigs: true, store: true, blossom: true,
-    applyLook: true, applyAgents: true, applyAiConfigs: true, autoApplyBarLayout: false,
+    identities: true, look: true, customThemes: true, customPlugins: false,
+    agents: true, aiConfigs: true, mcpConfigs: true, dotfiles: false, drop: true,
+    store: true, blossom: true,
+    applyLook: true, applyAgents: true, applyAiConfigs: true, applyDotfiles: false,
+    autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),
+  };
+  config.notify = { drops: true, peers: false, updates: false, ...(config.notify || {}) };
+  config.dotfiles = {
+    hyprBindings: true, terminals: true, promptAndEditor: true, lastAppliedAt: 0, digests: {},
+    ...(config.dotfiles || {}),
   };
   config.look = { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null, ...(config.look || {}) };
   config.agents = { lastAppliedAt: 0, lastRewireAt: 0, ...(config.agents || {}) };
   config.aiConfigs = { lastAppliedAt: 0, configs: {}, skills: {}, ...(config.aiConfigs || {}) };
+  config.drop = { history: [], ...(config.drop || {}) };
+  if (!Array.isArray(config.drop.history)) config.drop.history = [];
+  config.handoff = { history: [], ...(config.handoff || {}) };
+  if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
   config.store = config.store && typeof config.store === "object" ? config.store : {};
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])

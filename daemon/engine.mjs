@@ -7,7 +7,7 @@
 // machine's key to that identity, so the relay stores only ciphertext and the
 // spaces of two different sync groups never mix.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ import {
   encryptBlob,
   decryptBlob,
   extForMime,
+  listBlobs,
   mimeForPath,
   sha256Hex,
   uploadBlob,
@@ -33,10 +34,37 @@ import {
   encodeNpub,
   encodeNsec,
 } from "./nostr.mjs";
-import { findIdentity, defaultIdentity, publicIdentity, newIdentity, writeJson } from "./state.mjs";
+import { findIdentity, defaultIdentity, publicIdentity, newIdentity, writeJson, homeDir } from "./state.mjs";
 import { captureLook, applyLook, currentThemeSlug, currentFont, currentWallpaper } from "./look.mjs";
 import { normalizeAgent, agentFingerprint, readAgentSettings, mergeAgents, rewireAgentMcp } from "./agents.mjs";
-import { readPortableAiConfigs, applyPortableAiConfig, readCustomSkills, applySkillBundle } from "./ai-configs.mjs";
+import {
+  readPortableAiConfigs,
+  applyPortableAiConfig,
+  readCustomSkills,
+  applySkillBundle,
+  readPortableMcpConfigs,
+  applyPortableMcpConfig,
+} from "./ai-configs.mjs";
+import { captureGitHandoff, applyGitHandoff, MAX_HANDOFF_HISTORY } from "./handoff.mjs";
+import {
+  captureCustomTheme,
+  applyCustomTheme,
+  captureCustomPlugins,
+  applyCustomPlugin,
+  readPortableDotfiles,
+  applyPortableDotfile,
+  customThemeDir,
+} from "./dotfiles.mjs";
+import { saveSnapshot, listSnapshots, readSnapshot } from "./snapshots.mjs";
+import { sendDesktopNotification } from "./notify.mjs";
+import {
+  captureClipboard,
+  writeClipboard,
+  findLatestScreenshot,
+  pruneDropHistory,
+  sanitizeDropFilename,
+  INLINE_TEXT_MAX,
+} from "./drop.mjs";
 
 const EVENT_KIND = 30078;
 const TAG_PREFIX = "omarchy-sync:1";
@@ -89,7 +117,12 @@ export class SyncEngine {
     this.pendingAgentDocs = new Map();
     this.agentDocsCache = new Map();
     this.aiConfigDocsCache = new Map();
+    this.dotfileDocsCache = new Map();
+    this.dropDocsCache = new Map();
+    this.handoffDocsCache = new Map();
     this.aiConfigApplying = false;
+    this.dotfileApplying = false;
+    this.replicatingBlobs = false;
     this.agentApplyTimer = null;
     this.agentAppliedAt = 0;
 
@@ -126,11 +159,17 @@ export class SyncEngine {
     // Auto-connect is opt-in. It only considers relays that advertise the
     // same sync identity, which is the LAN fingerprint of "this machine uses
     // the same signer"; a stray relay on the network is never joined.
-    if (relay.autoConnect !== true) return "";
-    const space = this.space();
-    if (!space) return "";
-    const chosen = this.discoverableRelays(space.pubkey)[0];
-    return chosen ? `ws://${chosen.address}:${chosen.port}` : "";
+    if (relay.autoConnect === true) {
+      const space = this.space();
+      if (space) {
+        const chosen = this.discoverableRelays(space.pubkey)[0];
+        if (chosen) return `ws://${chosen.address}:${chosen.port}`;
+      }
+    }
+    if (relay.offLanFallback === true && relay.remoteUrl) {
+      return String(relay.remoteUrl).trim().replace(/\/+$/, "");
+    }
+    return "";
   }
 
   discoverableRelays(pubkey) {
@@ -179,6 +218,12 @@ export class SyncEngine {
     this.aiConfigTimer = setInterval(() => this.pollAiConfigs(), 25000);
     this.aiConfigTimer.unref?.();
 
+    setTimeout(() => {
+      if (this.running) this.pollDotfiles();
+    }, 14000);
+    this.dotfilesTimer = setInterval(() => this.pollDotfiles(), 30000);
+    this.dotfilesTimer.unref?.();
+
     this.presenceTimer = setInterval(() => this.publishPresence(), 30000);
     this.presenceTimer.unref?.();
     setTimeout(() => {
@@ -196,12 +241,14 @@ export class SyncEngine {
     if (this.lookTimer) clearInterval(this.lookTimer);
     if (this.agentTimer) clearInterval(this.agentTimer);
     if (this.aiConfigTimer) clearInterval(this.aiConfigTimer);
+    if (this.dotfilesTimer) clearInterval(this.dotfilesTimer);
     if (this.presenceTimer) clearInterval(this.presenceTimer);
     if (this.agentApplyTimer) clearTimeout(this.agentApplyTimer);
     this.reconnectTimer = null;
     this.lookTimer = null;
     this.agentTimer = null;
     this.aiConfigTimer = null;
+    this.dotfilesTimer = null;
     this.presenceTimer = null;
     this.peers.clear();
     if (this.ws) {
@@ -334,6 +381,7 @@ export class SyncEngine {
       this.publish(docId, local.payload, local.updatedAt);
     }
     this.publishPresence();
+    this.replicateMissingBlobs().catch((error) => this.log(`blossom replication: ${error.message}`));
     this.changed();
   }
 
@@ -389,6 +437,8 @@ export class SyncEngine {
   notePeer(pubkey, device, at) {
     if (!pubkey || pubkey === this.config.machine.pubkey) return;
     const current = this.peers.get(pubkey);
+    const wasOnline = current ? (Date.now() - current.lastSeen) <= PEER_ONLINE_MS : false;
+    const isNowOnline = (Date.now() - at) <= PEER_ONLINE_MS;
     if (current && current.lastSeen >= at) {
       if (!current.device && device) {
         current.device = String(device).slice(0, 60);
@@ -396,11 +446,18 @@ export class SyncEngine {
       }
       return;
     }
+    const label = String(device || (current && current.device) || "").slice(0, 60);
     this.peers.set(pubkey, {
       pubkey,
-      device: String(device || (current && current.device) || "").slice(0, 60),
+      device: label,
       lastSeen: at,
     });
+    if (!wasOnline && isNowOnline && this.config.notify?.peers) {
+      sendDesktopNotification({
+        title: "Desktop online",
+        body: label || pubkey.slice(0, 12),
+      }).catch(() => {});
+    }
     this.changed();
   }
 
@@ -458,7 +515,11 @@ export class SyncEngine {
         needsSave = true;
         if (this.config.sync.applyLook) {
           this.lookApplying = true;
-          this.resolveWallpaperBlob(payload)
+          captureLook()
+            .then((current) => this.paths.snapshots
+              ? saveSnapshot(this.paths.snapshots, "look", current, `${current.theme || "look"}`).catch(() => {})
+              : null)
+            .then(() => this.resolveWallpaperBlob(payload))
             .then((resolved) => applyLook(resolved, { applyBarLayout: this.config.sync.autoApplyBarLayout, log: this.log }))
             .then(async (results) => {
               const failure = results.find((result) => result.ok === false);
@@ -494,12 +555,26 @@ export class SyncEngine {
           this.aiConfigDocsCache.set(docId, { payload, updatedAt });
           if (this.config.sync.applyAiConfigs) {
             this.aiConfigApplying = true;
-            applyPortableAiConfig(payload)
+            readPortableAiConfigs()
+              .then((current) => {
+                const match = current.find((item) => item.id === payload.id);
+                if (match && this.paths.snapshots) {
+                  return saveSnapshot(this.paths.snapshots, "ai-configs", { configs: [match] }, payload.id).catch(() => {});
+                }
+                return null;
+              })
+              .then(() => applyPortableAiConfig(payload))
               .then((res) => {
                 if (res.ok) {
                   this.config.aiConfigs.configs[payload.id] = { digest: payload.digest, updatedAt };
                   this.config.aiConfigs.lastAppliedAt = Date.now();
                   this.persist();
+                  if (this.config.notify?.updates) {
+                    sendDesktopNotification({
+                      title: "AI config synced",
+                      body: payload.id,
+                    }).catch(() => {});
+                  }
                 } else if (res.error) {
                   this.setError(res.error);
                 }
@@ -526,6 +601,122 @@ export class SyncEngine {
                 this.aiConfigApplying = false;
                 this.changed();
               });
+          }
+        }
+      }
+    } else if (docId.startsWith("ai-mcp:")) {
+      if (this.config.sync.mcpConfigs && payload && typeof payload === "object" && payload.id && payload.mcpServers) {
+        this.config.aiConfigs.mcp = this.config.aiConfigs.mcp || {};
+        const prev = this.config.aiConfigs.mcp[payload.id];
+        if (!prev || updatedAt > (prev.updatedAt || 0) || prev.digest !== payload.digest) {
+          this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+          if (this.config.sync.applyAiConfigs) {
+            this.aiConfigApplying = true;
+            applyPortableMcpConfig(payload)
+              .then((res) => {
+                if (res.ok) {
+                  this.config.aiConfigs.mcp[payload.id] = { digest: payload.digest, updatedAt };
+                  this.config.aiConfigs.lastAppliedAt = Date.now();
+                  this.persist();
+                } else if (res.error) {
+                  this.setError(res.error);
+                }
+              })
+              .catch((error) => this.setError(String(error.message || error).slice(0, 200)))
+              .finally(() => {
+                this.aiConfigApplying = false;
+                this.changed();
+              });
+          }
+        }
+      }
+    } else if (docId.startsWith("handoff:")) {
+      if (payload && typeof payload === "object" && payload.id) {
+        this.handoffDocsCache.set(docId, { payload, updatedAt });
+        const list = Array.isArray(this.config.handoff?.history) ? this.config.handoff.history : [];
+        const without = list.filter((entry) => entry.id !== payload.id);
+        this.config.handoff.history = [payload, ...without].slice(0, MAX_HANDOFF_HISTORY);
+        needsSave = true;
+      }
+    } else if (docId.startsWith("dotfile:")) {
+      if (this.config.sync.dotfiles && payload && typeof payload === "object" && payload.id && typeof payload.content === "string") {
+        const prev = this.config.dotfiles?.digests?.[payload.id];
+        if (!prev || updatedAt > (prev.updatedAt || 0) || prev.digest !== payload.digest) {
+          this.dotfileDocsCache.set(docId, { payload, updatedAt });
+          if (this.config.sync.applyDotfiles) {
+            this.dotfileApplying = true;
+            readPortableDotfiles(this.config.dotfiles)
+              .then((current) => {
+                const match = current.find((item) => item.id === payload.id);
+                if (match && this.paths.snapshots) {
+                  return saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => {});
+                }
+                return null;
+              })
+              .then(() => applyPortableDotfile(payload))
+              .then((res) => {
+                if (res.ok) {
+                  this.config.dotfiles.digests[payload.id] = { digest: payload.digest, updatedAt };
+                  this.config.dotfiles.lastAppliedAt = Date.now();
+                  this.persist();
+                } else if (res.error) {
+                  this.setError(res.error);
+                }
+              })
+              .catch((error) => this.setError(String(error.message || error).slice(0, 200)))
+              .finally(() => {
+                this.dotfileApplying = false;
+                this.changed();
+              });
+          }
+        }
+      }
+    } else if (docId.startsWith("custom-plugin:")) {
+      if (this.config.sync.customPlugins && this.config.sync.blossom && payload?.id && payload?.blob) {
+        this.dotfileDocsCache.set(docId, { payload, updatedAt });
+        this.resolveEncryptedBlob(payload.blob)
+          .then((gzipped) => applyCustomPlugin(payload.id, gzipped, payload.digest || ""))
+          .then((res) => {
+            if (!res.ok && res.error) this.setError(`custom-plugin ${payload.id}: ${res.error}`);
+            else this.changed();
+          })
+          .catch((error) => this.setError(`custom-plugin ${payload.id}: ${error.message}`));
+      }
+    } else if (docId.startsWith("drop:")) {
+      if (this.config.sync.drop && payload && typeof payload === "object" && payload.id) {
+        if (payload.deleted === true) {
+          this.config.drop.history = pruneDropHistory(
+            this.config.drop.history.filter((entry) => entry.id !== payload.id),
+          );
+          this.dropDocsCache.delete(docId);
+          needsSave = true;
+        } else {
+          this.dropDocsCache.set(docId, { payload, updatedAt });
+          const alreadyKnown = this.config.drop.history.some((entry) => entry.id === payload.id);
+          const item = {
+            id: String(payload.id),
+            kind: String(payload.kind || "file"),
+            name: sanitizeDropFilename(payload.name || "drop.bin"),
+            mime: String(payload.mime || "application/octet-stream"),
+            size: Number(payload.size) || 0,
+            sender: String(payload.sender || ""),
+            senderPubkey: String(payload.senderPubkey || author || ""),
+            createdAt: Number(payload.createdAt || updatedAt) || updatedAt,
+            text: typeof payload.text === "string" ? payload.text : undefined,
+            blob: payload.blob || undefined,
+          };
+          this.config.drop.history = pruneDropHistory([item, ...this.config.drop.history]);
+          needsSave = true;
+          if (!alreadyKnown && item.senderPubkey !== this.config.machine.pubkey) {
+            if (this.config.notify?.drops) {
+              sendDesktopNotification({
+                title: `Drop from ${item.sender || "peer"}`,
+                body: item.kind === "text" && item.text ? item.text.slice(0, 120) : item.name,
+              }).catch(() => {});
+            }
+            if (this.config.sync.autoCopyDrops && item.kind === "text" && typeof item.text === "string") {
+              writeClipboard({ mime: "text/plain", text: item.text }).catch(() => {});
+            }
           }
         }
       }
@@ -774,7 +965,7 @@ export class SyncEngine {
     return { ok: true, changed: true };
   }
 
-  setRelay({ mode, url, port, autoDiscover, autoConnect } = {}) {
+  setRelay({ mode, url, port, autoDiscover, autoConnect, remoteUrl, remoteBlossomUrl, offLanFallback } = {}) {
     const relay = this.config.relay;
     let changed = false;
     if (mode && ["auto", "host", "join", "off"].includes(mode) && mode !== relay.mode) {
@@ -783,6 +974,24 @@ export class SyncEngine {
     }
     if (typeof url === "string" && url.trim() !== relay.url) {
       relay.url = url.trim().slice(0, 500);
+      changed = true;
+    }
+    if (typeof remoteUrl === "string" && remoteUrl.trim() !== relay.remoteUrl) {
+      const next = remoteUrl.trim().slice(0, 500);
+      if (!next || /^wss?:\/\//i.test(next)) {
+        relay.remoteUrl = next;
+        changed = true;
+      }
+    }
+    if (typeof remoteBlossomUrl === "string" && remoteBlossomUrl.trim() !== relay.remoteBlossomUrl) {
+      const next = remoteBlossomUrl.trim().slice(0, 500);
+      if (!next || /^https?:\/\//i.test(next)) {
+        relay.remoteBlossomUrl = next;
+        changed = true;
+      }
+    }
+    if (typeof offLanFallback === "boolean" && offLanFallback !== relay.offLanFallback) {
+      relay.offLanFallback = offLanFallback;
       changed = true;
     }
     if (port !== undefined && Number(port) !== relay.port) {
@@ -820,13 +1029,271 @@ export class SyncEngine {
     if (key === "look" && value) this.pollLook();
     if (key === "agents" && value) this.pollAgents();
     if (key === "aiConfigs" && value) this.pollAiConfigs();
+    if (key === "dotfiles" && value) this.pollDotfiles();
+    if (key === "customPlugins" && value) this.pollDotfiles();
     if (key === "blossom" && value && this.config.sync.look) this.pollLook();
     this.changed();
     return { ok: true };
   }
 
   blossomBaseUrl() {
-    return deriveBlossomUrl(this.relayUrl());
+    const relay = this.config.relay || {};
+    const currentUrl = this.relayUrl();
+    if (relay.offLanFallback && relay.remoteUrl && currentUrl === relay.remoteUrl.replace(/\/+$/, "") && relay.remoteBlossomUrl) {
+      return relay.remoteBlossomUrl.trim().replace(/\/+$/, "");
+    }
+    return deriveBlossomUrl(currentUrl);
+  }
+
+  async uploadEncryptedBlob(buffer, mime = "application/octet-stream") {
+    if (!this.config.sync.blossom || !this.blossom) {
+      throw new Error("Blossom is disabled.");
+    }
+    const raw = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+    if (raw.length > MAX_BLOB_BYTES) throw new Error("Blob exceeds 64 MiB Blossom limit.");
+    const enc = encryptBlob(raw);
+    await this.blossom.putBuffer(enc.ciphertext, {
+      type: "application/octet-stream",
+      pubkey: this.config.defaultIdentity,
+    });
+    const space = this.space();
+    const baseUrl = this.blossomBaseUrl();
+    const isRemoteHost = !this.autoHosting && this.config.relay.mode !== "host" && baseUrl;
+    if (isRemoteHost && space && space.nsec) {
+      await uploadBlob({
+        baseUrl,
+        buffer: enc.ciphertext,
+        mime: "application/octet-stream",
+        secret: space.nsec,
+      }).catch((error) => this.log(`blossom upload skipped: ${error.message}`));
+    }
+    return {
+      sha256: enc.ciphertextSha256,
+      plaintextSha256: enc.plaintextSha256,
+      key: enc.keyHex,
+      iv: enc.ivHex,
+      tag: enc.tagHex,
+      mime,
+      size: enc.size,
+    };
+  }
+
+  async resolveEncryptedBlob(blob) {
+    if (!blob || !/^[0-9a-f]{64}$/.test(blob.sha256 || "")) {
+      throw new Error("Invalid blob descriptor.");
+    }
+    let ciphertext = this.blossom ? await this.blossom.getBuffer(blob.sha256) : null;
+    if (!ciphertext) {
+      const space = this.space();
+      const baseUrl = this.blossomBaseUrl();
+      if (!baseUrl || !space || !space.nsec) {
+        throw new Error("Blob not available locally and no Blossom host is connected.");
+      }
+      ciphertext = await downloadBlob({ baseUrl, sha256: blob.sha256, secret: space.nsec });
+      if (this.blossom) {
+        await this.blossom.putBuffer(ciphertext, {
+          type: "application/octet-stream",
+          pubkey: space.pubkey,
+        });
+      }
+    }
+    return decryptBlob(ciphertext, {
+      keyHex: blob.key,
+      ivHex: blob.iv,
+      tagHex: blob.tag,
+    });
+  }
+
+  setNotifyOption(key, value) {
+    if (!this.config.notify || !(key in this.config.notify)) {
+      return { ok: false, error: "Unknown notification option." };
+    }
+    this.config.notify[key] = !!value;
+    this.persist();
+    this.changed();
+    return { ok: true };
+  }
+
+  async publishDrop({ kind, name, mime, buffer, text = "" }) {
+    if (!this.config.sync.drop) return { ok: false, error: "Drop sync is disabled." };
+    const id = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const createdAt = Date.now();
+    const safeName = sanitizeDropFilename(name, kind === "text" ? "clipboard.txt" : "drop.bin");
+    const size = buffer ? buffer.length : Buffer.byteLength(text, "utf8");
+    const item = {
+      id,
+      kind,
+      name: safeName,
+      mime: String(mime || "application/octet-stream"),
+      size,
+      sender: this.config.deviceName,
+      senderPubkey: this.config.machine.pubkey,
+      createdAt,
+    };
+    if (kind === "text" && size <= INLINE_TEXT_MAX) {
+      item.text = text;
+    } else {
+      item.blob = await this.uploadEncryptedBlob(buffer, item.mime);
+    }
+    const docId = `drop:${id}`;
+    this.dropDocsCache.set(docId, { payload: item, updatedAt: createdAt });
+    this.config.drop.history = pruneDropHistory([item, ...this.config.drop.history]);
+    this.persist();
+    this.publishNow(docId, item, createdAt);
+    this.changed();
+    return { ok: true, item };
+  }
+
+  async sendDropClipboard() {
+    const captured = await captureClipboard();
+    return this.publishDrop(captured);
+  }
+
+  async sendDropFile(filePath) {
+    const raw = await readFile(filePath);
+    const mime = mimeForPath(filePath, "application/octet-stream");
+    const name = sanitizeDropFilename(filePath, "file.bin");
+    return this.publishDrop({ kind: "file", name, mime, buffer: raw });
+  }
+
+  async sendDropLatestScreenshot() {
+    const shotPath = await findLatestScreenshot();
+    return this.sendDropFile(shotPath);
+  }
+
+  async pullDrop(dropId, { copy = false, outDir = "" } = {}) {
+    const history = pruneDropHistory(this.config.drop.history);
+    const item = dropId
+      ? history.find((entry) => entry.id === dropId)
+      : history[0];
+    if (!item) return { ok: false, error: "No matching drop found." };
+    let data = null;
+    if (typeof item.text === "string") {
+      data = Buffer.from(item.text, "utf8");
+    } else if (item.blob) {
+      data = await this.resolveEncryptedBlob(item.blob);
+    } else {
+      return { ok: false, error: "Drop has no payload." };
+    }
+    if (copy) {
+      if (item.kind === "text") {
+        await writeClipboard({ mime: "text/plain", text: data.toString("utf8") });
+      } else {
+        await writeClipboard({ mime: item.mime, buffer: data });
+      }
+      return { ok: true, id: item.id, copied: true };
+    }
+    const targetDir = outDir || join(homeDir(), "Downloads");
+    await mkdir(targetDir, { recursive: true });
+    const outPath = join(targetDir, sanitizeDropFilename(item.name));
+    await writeFile(outPath, data, { mode: 0o600 });
+    return { ok: true, id: item.id, outPath, size: data.length };
+  }
+
+  clearDrops() {
+    const now = Date.now();
+    for (const item of this.config.drop.history) {
+      this.publishNow(`drop:${item.id}`, { id: item.id, deleted: true }, now);
+    }
+    this.dropDocsCache.clear();
+    this.config.drop.history = [];
+    this.persist();
+    this.changed();
+    return { ok: true };
+  }
+
+  collectReferencedBlobs() {
+    const refs = new Set();
+    const lookSha = this.config.look?.lastPublished?.wallpaperBlob?.sha256;
+    if (typeof lookSha === "string" && /^[0-9a-f]{64}$/.test(lookSha)) refs.add(lookSha);
+    const themeSha = this.config.look?.lastPublished?.themeBlob?.sha256;
+    if (typeof themeSha === "string" && /^[0-9a-f]{64}$/.test(themeSha)) refs.add(themeSha);
+    for (const { payload } of this.aiConfigDocsCache.values()) {
+      const sha = payload?.blob?.sha256;
+      if (typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha)) refs.add(sha);
+    }
+    for (const { payload } of this.dotfileDocsCache.values()) {
+      const sha = payload?.blob?.sha256;
+      if (typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha)) refs.add(sha);
+    }
+    for (const { payload } of this.dropDocsCache.values()) {
+      const sha = payload?.blob?.sha256;
+      if (typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha)) refs.add(sha);
+    }
+    for (const { payload } of this.handoffDocsCache.values()) {
+      const sha = payload?.blob?.sha256;
+      if (typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha)) refs.add(sha);
+    }
+    if (this.blossom) this.blossom.setPinned(refs);
+    return [...refs];
+  }
+
+  async replicateMissingBlobs() {
+    if (!this.config.sync.blossom || !this.blossom || this.replicatingBlobs) return { replicated: 0 };
+    const refs = this.collectReferencedBlobs();
+    const space = this.space();
+    const baseUrl = this.blossomBaseUrl();
+    const isRemoteHost = !this.autoHosting && this.config.relay.mode !== "host" && baseUrl;
+    if (!isRemoteHost || !space || !space.nsec) return { replicated: 0 };
+
+    this.replicatingBlobs = true;
+    let replicated = 0;
+    try {
+      for (const sha256 of refs) {
+        if (this.blossom.has(sha256)) continue;
+        try {
+          const buf = await downloadBlob({ baseUrl, sha256, secret: space.nsec });
+          await this.blossom.putBuffer(buf, {
+            type: "application/octet-stream",
+            pubkey: space.pubkey,
+          });
+          replicated += 1;
+        } catch {
+          // blob may live on another peer or have been evicted
+        }
+      }
+      if (replicated > 0) this.changed();
+      return { replicated };
+    } finally {
+      this.replicatingBlobs = false;
+    }
+  }
+
+  async listSnapshots(category = "") {
+    if (!this.paths.snapshots) return [];
+    return listSnapshots(this.paths.snapshots, category);
+  }
+
+  async restoreSnapshot(category, id) {
+    if (!this.paths.snapshots) return { ok: false, error: "Snapshots are not configured." };
+    const record = await readSnapshot(this.paths.snapshots, category, id);
+    if (record.category === "look") {
+      const results = await applyLook(record.data, { applyBarLayout: false, log: this.log });
+      const failure = results.find((r) => r.ok === false);
+      if (failure) return { ok: false, error: `${failure.action}: ${failure.error || "failed"}` };
+      this.lastCapturedLook = await captureLook().catch(() => null);
+      this.changed();
+      return { ok: true, category: "look", id };
+    }
+    if (record.category === "ai-configs") {
+      const configs = Array.isArray(record.data?.configs) ? record.data.configs : [];
+      for (const cfg of configs) {
+        const res = await applyPortableAiConfig(cfg);
+        if (!res.ok) return res;
+      }
+      this.changed();
+      return { ok: true, category: "ai-configs", id };
+    }
+    if (record.category === "dotfiles") {
+      const files = Array.isArray(record.data?.files) ? record.data.files : [];
+      for (const file of files) {
+        const res = await applyPortableDotfile(file);
+        if (!res.ok) return res;
+      }
+      this.changed();
+      return { ok: true, category: "dotfiles", id };
+    }
+    return { ok: false, error: `Unsupported snapshot category: ${record.category}` };
   }
 
   async attachWallpaperBlob(look) {
@@ -865,11 +1332,33 @@ export class SyncEngine {
     } catch (error) {
       this.log(`blossom attach wallpaper: ${error.message}`);
     }
+    if (this.config.sync.customThemes && look.theme) {
+      try {
+        const bundle = await captureCustomTheme(look.theme);
+        if (bundle) {
+          const blob = await this.uploadEncryptedBlob(bundle.gzipped, "application/gzip");
+          look.themeBlob = { ...blob, digest: bundle.digest, slug: look.theme };
+        }
+      } catch (error) {
+        this.log(`blossom attach custom theme: ${error.message}`);
+      }
+    }
     return look;
   }
 
   async resolveWallpaperBlob(payload) {
     if (!payload || typeof payload !== "object") return payload;
+    if (payload.themeBlob && payload.theme && this.config.sync.customThemes && this.config.sync.blossom) {
+      const localTheme = customThemeDir(payload.theme);
+      if (localTheme && !existsSync(localTheme)) {
+        try {
+          const gzipped = await this.resolveEncryptedBlob(payload.themeBlob);
+          await applyCustomTheme(payload.theme, gzipped, payload.themeBlob.digest || "");
+        } catch (error) {
+          this.log(`blossom resolve custom theme: ${error.message}`);
+        }
+      }
+    }
     const blob = payload.wallpaperBlob;
     if (!this.config.sync.blossom || !blob || !/^[0-9a-f]{64}$/.test(blob.sha256 || "")) return payload;
 
@@ -1130,10 +1619,142 @@ export class SyncEngine {
         changed = true;
       }
 
+      if (this.config.sync.mcpConfigs) {
+        this.config.aiConfigs.mcp = this.config.aiConfigs.mcp || {};
+        const mcps = await readPortableMcpConfigs();
+        for (const mcp of mcps) {
+          const docId = `ai-mcp:${mcp.id}`;
+          const prev = this.config.aiConfigs.mcp[mcp.id];
+          if (prev && prev.digest === mcp.digest) continue;
+          const updatedAt = Date.now();
+          this.config.aiConfigs.mcp[mcp.id] = { digest: mcp.digest, updatedAt };
+          const payload = { ...mcp, updatedAt };
+          this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+          this.publishNow(docId, payload, updatedAt);
+          changed = true;
+        }
+      }
+
       if (changed) this.persist();
     } catch (error) {
       this.setError(`ai configs: ${String(error.message || error).slice(0, 200)}`);
     }
+  }
+
+  async pollDotfiles() {
+    if (!this.running || this.dotfileApplying) return;
+    try {
+      let changed = false;
+      if (this.config.sync.dotfiles) {
+        const files = await readPortableDotfiles(this.config.dotfiles);
+        this.config.dotfiles.digests = this.config.dotfiles.digests || {};
+        for (const item of files) {
+          const docId = `dotfile:${item.id}`;
+          const prev = this.config.dotfiles.digests[item.id];
+          if (prev && prev.digest === item.digest) continue;
+          const updatedAt = Date.now();
+          this.config.dotfiles.digests[item.id] = { digest: item.digest, updatedAt };
+          const payload = { ...item, updatedAt };
+          this.dotfileDocsCache.set(docId, { payload, updatedAt });
+          this.publishNow(docId, payload, updatedAt);
+          changed = true;
+        }
+      }
+      if (this.config.sync.customPlugins && this.config.sync.blossom) {
+        const plugins = await captureCustomPlugins();
+        for (const plugin of plugins) {
+          const docId = `custom-plugin:${plugin.id}`;
+          const cached = this.dotfileDocsCache.get(docId);
+          if (cached && cached.payload?.digest === plugin.digest) continue;
+          const blob = await this.uploadEncryptedBlob(plugin.gzipped, "application/gzip");
+          const updatedAt = Date.now();
+          const payload = { id: plugin.id, digest: plugin.digest, fileCount: plugin.fileCount, size: plugin.size, blob, updatedAt };
+          this.dotfileDocsCache.set(docId, { payload, updatedAt });
+          this.publishNow(docId, payload, updatedAt);
+          changed = true;
+        }
+      }
+      if (this.config.sync.mcpConfigs) {
+        this.config.aiConfigs.mcp = this.config.aiConfigs.mcp || {};
+        const mcps = await readPortableMcpConfigs();
+        for (const mcp of mcps) {
+          const docId = `ai-mcp:${mcp.id}`;
+          const prev = this.config.aiConfigs.mcp[mcp.id];
+          if (prev && prev.digest === mcp.digest) continue;
+          const updatedAt = Date.now();
+          this.config.aiConfigs.mcp[mcp.id] = { digest: mcp.digest, updatedAt };
+          const payload = { ...mcp, updatedAt };
+          this.aiConfigDocsCache.set(docId, { payload, updatedAt });
+          this.publishNow(docId, payload, updatedAt);
+          changed = true;
+        }
+      }
+
+      if (changed) this.persist();
+    } catch (error) {
+      this.setError(`dotfiles: ${String(error.message || error).slice(0, 200)}`);
+    }
+  }
+
+  async applyDotfilesNow() {
+    let applied = 0;
+    const current = await readPortableDotfiles(this.config.dotfiles).catch(() => []);
+    if (current.length > 0 && this.paths.snapshots) {
+      await saveSnapshot(this.paths.snapshots, "dotfiles", { files: current }, "manual-apply").catch(() => {});
+    }
+    for (const [docId, entry] of this.dotfileDocsCache.entries()) {
+      if (!docId.startsWith("dotfile:") || !entry?.payload) continue;
+      const res = await applyPortableDotfile(entry.payload);
+      if (res.ok) {
+        this.config.dotfiles.digests[entry.payload.id] = { digest: entry.payload.digest, updatedAt: entry.updatedAt };
+        applied += 1;
+      }
+    }
+    if (applied > 0) {
+      this.config.dotfiles.lastAppliedAt = Date.now();
+      this.persist();
+      this.changed();
+    }
+    return { ok: true, applied };
+  }
+
+  async pushHandoff(repoPath, note = "") {
+    if (!this.config.sync.blossom || !this.blossom) {
+      return { ok: false, error: "Blossom must be enabled for git handoff." };
+    }
+    const captured = await captureGitHandoff(repoPath, note);
+    const blob = await this.uploadEncryptedBlob(captured.gzipped, "application/gzip");
+    const id = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const createdAt = Date.now();
+    const payload = {
+      id,
+      repoName: captured.repoName,
+      branch: captured.branch,
+      head: captured.head,
+      note: captured.note,
+      untrackedCount: captured.untrackedCount,
+      patchBytes: captured.patchBytes,
+      digest: captured.digest,
+      sender: this.config.deviceName,
+      createdAt,
+      blob,
+    };
+    const docId = `handoff:${id}`;
+    this.handoffDocsCache.set(docId, { payload, updatedAt: createdAt });
+    const list = Array.isArray(this.config.handoff?.history) ? this.config.handoff.history : [];
+    this.config.handoff.history = [payload, ...list.filter((e) => e.id !== id)].slice(0, MAX_HANDOFF_HISTORY);
+    this.persist();
+    this.publishNow(docId, payload, createdAt);
+    this.changed();
+    return { ok: true, handoff: payload };
+  }
+
+  async pullHandoff(handoffId, repoPath) {
+    const list = Array.isArray(this.config.handoff?.history) ? this.config.handoff.history : [];
+    const item = handoffId ? list.find((e) => e.id === handoffId) : list[0];
+    if (!item || !item.blob) return { ok: false, error: "No matching handoff found." };
+    const gzipped = await this.resolveEncryptedBlob(item.blob);
+    return applyGitHandoff(repoPath, gzipped, item.digest || "");
   }
 
   setStore(namespace, key, value) {
@@ -1257,6 +1878,14 @@ export class SyncEngine {
         port: this.config.relay.port,
         autoConnect: this.config.relay.autoConnect === true,
         autoHosting: this.config.relay.mode === "auto" && this.autoHosting,
+        remoteUrl: this.config.relay.remoteUrl || "",
+        remoteBlossomUrl: this.config.relay.remoteBlossomUrl || "",
+        offLanFallback: this.config.relay.offLanFallback === true,
+        usingRemoteFallback: !!(
+          this.config.relay.offLanFallback
+          && this.config.relay.remoteUrl
+          && this.relayUrl() === this.config.relay.remoteUrl.replace(/\/+$/, "")
+        ),
         error: this.lastError,
         discovered: discovered.map((entry) => ({
           name: entry.name,
@@ -1277,16 +1906,24 @@ export class SyncEngine {
         docs: this.localDocs().size,
         identities: this.config.identities.length,
         look: this.config.sync.look,
+        customThemes: this.config.sync.customThemes,
+        customPlugins: this.config.sync.customPlugins,
         agents: this.config.sync.agents,
         aiConfigs: this.config.sync.aiConfigs,
+        mcpConfigs: this.config.sync.mcpConfigs,
+        dotfiles: this.config.sync.dotfiles,
+        drop: this.config.sync.drop,
         store: this.config.sync.store,
         blossom: this.config.sync.blossom,
         applyLook: this.config.sync.applyLook,
         applyAgents: this.config.sync.applyAgents,
         applyAiConfigs: this.config.sync.applyAiConfigs,
+        applyDotfiles: this.config.sync.applyDotfiles,
+        autoCopyDrops: this.config.sync.autoCopyDrops,
         storeKeys: Object.keys(this.config.store).length,
         aiConfigCount: Object.keys(this.config.aiConfigs?.configs || {}).length,
         aiSkillCount: Object.keys(this.config.aiConfigs?.skills || {}).length,
+        dotfileCount: Object.keys(this.config.dotfiles?.digests || {}).length,
         hasPendingBarLayout: !!this.pendingBarLayout,
         remoteDocs: this.remote.size,
       },

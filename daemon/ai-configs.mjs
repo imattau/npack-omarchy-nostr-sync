@@ -113,6 +113,109 @@ export async function applyPortableAiConfig(doc, home = homeDir()) {
   return { ok: true, changed: true };
 }
 
+const SECRET_KEY_RE = /(key|token|secret|password|passwd|auth|credential|bearer)/i;
+const LOCALHOST_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i;
+
+export function sanitizeMcpServers(mcpServers) {
+  if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) return {};
+  const out = {};
+  for (const [name, cfg] of Object.entries(mcpServers)) {
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) continue;
+    const url = String(cfg.url || cfg.httpUrl || cfg.serverUrl || "");
+    if (url && LOCALHOST_RE.test(url)) continue;
+    const clean = {};
+    if (typeof cfg.command === "string") clean.command = cfg.command;
+    if (Array.isArray(cfg.args)) clean.args = cfg.args.filter((a) => typeof a === "string");
+    if (url) clean.url = url;
+    if (typeof cfg.type === "string") clean.type = cfg.type;
+    if (cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)) {
+      const cleanEnv = {};
+      for (const [k, v] of Object.entries(cfg.env)) {
+        cleanEnv[k] = SECRET_KEY_RE.test(k) ? "" : String(v ?? "");
+      }
+      clean.env = cleanEnv;
+    }
+    out[name] = clean;
+  }
+  return out;
+}
+
+export function mcpConfigTargets(home = homeDir()) {
+  const xdgConfig = process.env.XDG_CONFIG_HOME || join(home, ".config");
+  return [
+    { id: "claude-mcp", path: join(home, ".claude.json") },
+    { id: "gemini-mcp", path: join(xdgConfig, "gemini", "mcp_config.json") },
+    { id: "gemini-home-mcp", path: join(home, ".gemini", "config", "mcp_config.json") },
+  ];
+}
+
+export async function readPortableMcpConfigs(home = homeDir()) {
+  const out = [];
+  for (const target of mcpConfigTargets(home)) {
+    if (!existsSync(target.path)) continue;
+    try {
+      const info = await stat(target.path);
+      if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
+      const parsed = JSON.parse(await readFile(target.path, "utf8"));
+      const sanitized = sanitizeMcpServers(parsed?.mcpServers);
+      if (Object.keys(sanitized).length === 0) continue;
+      const content = JSON.stringify(sanitized);
+      out.push({
+        id: target.id,
+        mcpServers: sanitized,
+        digest: sha256Hex(Buffer.from(content, "utf8")),
+        updatedAt: Math.floor(info.mtimeMs) || Date.now(),
+      });
+    } catch {
+      // skip invalid JSON
+    }
+  }
+  return out;
+}
+
+export async function applyPortableMcpConfig(doc, home = homeDir()) {
+  if (!doc || typeof doc.id !== "string" || !doc.mcpServers || typeof doc.mcpServers !== "object") {
+    return { ok: false, error: "Invalid MCP config payload" };
+  }
+  const target = mcpConfigTargets(home).find((entry) => entry.id === doc.id);
+  if (!target) return { ok: false, error: `Unknown MCP target: ${doc.id}` };
+
+  let existing = {};
+  if (existsSync(target.path)) {
+    try {
+      existing = JSON.parse(await readFile(target.path, "utf8")) || {};
+    } catch {
+      existing = {};
+    }
+  }
+  const currentServers = existing.mcpServers && typeof existing.mcpServers === "object" ? existing.mcpServers : {};
+  const mergedServers = { ...currentServers };
+  const incoming = sanitizeMcpServers(doc.mcpServers);
+  for (const [name, server] of Object.entries(incoming)) {
+    const prev = currentServers[name];
+    if (prev && typeof prev === "object") {
+      // Preserve local non-empty secret env values & headers already configured on this machine.
+      const mergedEnv = { ...(server.env || {}), ...(prev.env || {}) };
+      for (const [k, v] of Object.entries(server.env || {})) {
+        if (!mergedEnv[k] && v) mergedEnv[k] = v;
+      }
+      mergedServers[name] = { ...server, ...(prev.headers ? { headers: prev.headers } : {}), ...(Object.keys(mergedEnv).length ? { env: mergedEnv } : {}) };
+    } else {
+      mergedServers[name] = server;
+    }
+  }
+  const nextJson = JSON.stringify({ ...existing, mcpServers: mergedServers }, null, 2);
+  await mkdir(dirname(target.path), { recursive: true });
+  if (existsSync(target.path)) {
+    await writeFile(`${target.path}.sync-bak`, await readFile(target.path), { mode: 0o600 }).catch(() => {});
+  }
+  const tmp = `${target.path}.tmp-${process.pid}`;
+  await writeFile(tmp, nextJson, { mode: 0o600 });
+  await chmod(tmp, 0o600);
+  await rename(tmp, target.path);
+  return { ok: true, id: doc.id };
+}
+
 async function collectSkillFiles(rootDir, currentDir, files, state) {
   const entries = await readdir(currentDir, { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name));
