@@ -2237,6 +2237,12 @@ export class SyncEngine {
   async pushSession(note = "", deps = {}) {
     if (!this.config.sync.session) return { ok: false, error: "Session sync is turned off." };
     const captured = await captureSession({ home: homedir(), ...deps });
+    if (deps.onlyIfChanged) {
+      // Periodic pushes: skip when nothing but the capture time differs.
+      const prev = this.config.session.devices[this.selfId()];
+      const shape = (s) => JSON.stringify([s.activeWorkspace, s.windows, (s.repos || []).map((r) => [r.root, r.branch, r.head, r.dirtyFiles, r.unpushed])]);
+      if (prev && shape(prev) === shape(captured)) return { ok: true, unchanged: true, published: false };
+    }
     const device = this.config.deviceName;
     // Repos with uncommitted or unpushed work travel as handoffs so resume can
     // rebuild them. Failures are recorded per repo and never block the session.

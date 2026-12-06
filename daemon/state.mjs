@@ -156,7 +156,7 @@ export function defaultConfig() {
     aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
     drop: { history: [] },
     handoff: { history: [] },
-    session: { devices: {}, autoPush: false, lastResumedAt: 0 },
+    session: { devices: {}, autoPush: true, autoPushV2: true, lastResumedAt: 0 },
     inventory: { devices: {} },
     nip65: {},
     store: {},
@@ -234,7 +234,10 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.drop.history)) config.drop.history = [];
   config.handoff = { history: [], ...(config.handoff || {}) };
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
-  config.session = { devices: {}, autoPush: false, lastResumedAt: 0, ...(config.session || {}) };
+  config.session = { devices: {}, autoPush: true, lastResumedAt: 0, ...(config.session || {}) };
+  // Sessions now follow the group automatically. Configs from before that carried an explicit false that was only
+  // the old default, so switch them over once; after that the user's choice is respected.
+  if (config.session.autoPushV2 !== true) { config.session.autoPush = true; config.session.autoPushV2 = true; }
   if (!config.session.devices || typeof config.session.devices !== "object") config.session.devices = {};
   for (const [k, v] of Object.entries(config.session.devices)) if (!/^[0-9a-f]{64}$/.test(v?.deviceId || "")) delete config.session.devices[k];
   config.nip65 = sanitizeNip65Map(config.nip65);

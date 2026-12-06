@@ -897,6 +897,7 @@ async function handleCommand(command) {
         if (command.notify !== undefined) config.notify.sessions = command.notify === true;
         saveConfig(config);
         applySessionAutomation();
+        applySessionPeriodic();
         broadcastStatus();
         return { id, ok: true, data: { autoPush: config.session.autoPush, notify: config.notify.sessions !== false } };
       }
@@ -1206,6 +1207,8 @@ async function startControl() {
 async function offerSession(session, { welcomeBack = false } = {}) {
   if (!session || engine.isSelf(session)) return;
   if (config.notify.sessions === false) return;
+  // Routine background updates are not worth a notification; a parked desktop (lock/suspend/manual) or an unlock is.
+  if (session.note === "auto: periodic" && !welcomeBack) return;
   if ((sessionNotified.get(engine.keyOf(session)) || 0) >= session.capturedAt) return;
   if (!welcomeBack && Date.now() - session.capturedAt > SESSION_FRESH_MS) return;
   sessionNotified.set(engine.keyOf(session), session.capturedAt);
@@ -1221,10 +1224,11 @@ async function offerSession(session, { welcomeBack = false } = {}) {
   }
 }
 
-async function pushSessionAuto(reason) {
+async function pushSessionAuto(reason, { periodic = false } = {}) {
   try {
-    const res = await engine.pushSession(`auto: ${reason}`);
-    log(`session push (${reason}): ${res.ok ? (res.published ? "published" : "queued") : res.error}`);
+    // Periodic pushes describe the desktop only; uncommitted work is uploaded when the desktop is parked (lock/suspend).
+    const res = await engine.pushSession(`auto: ${reason}`, periodic ? { withRepos: false, onlyIfChanged: true } : {});
+    if (!periodic || !res.unchanged) log(`session push (${reason}): ${res.ok ? (res.unchanged ? "unchanged" : res.published ? "published" : "queued") : res.error}`);
     if (res.ok && config.notify.sessions !== false && reason === "lock") {
       sendDesktopNotification({ title: "Session parked", body: "Other desktops can continue from here.", urgency: "low" });
     }
@@ -1266,6 +1270,20 @@ function applySessionAutomation() {
   if (config.session.autoPush) {
     sleepWatcher = watchSleep({ onSleep: () => pushSessionAuto("suspend") });
   }
+}
+
+/** Keep this desktop's session current for the group: shortly after start, then every couple of minutes when it changed. */
+let sessionTimer = null;
+function applySessionPeriodic() {
+  if (sessionTimer) { clearInterval(sessionTimer); sessionTimer = null; }
+  const testing = process.env.OMARCHY_SYNC_SESSION_TEST === "1";
+  if (process.env.OMARCHY_SYNC_NO_WATCHERS === "1" && !testing) return;
+  if (!config.session.autoPush) return;
+  const every = Number(process.env.OMARCHY_SYNC_SESSION_INTERVAL_MS) || 120000;
+  const tick = () => { if (config.session.autoPush) pushSessionAuto("periodic", { periodic: true }); };
+  setTimeout(tick, Math.min(20000, every)).unref?.();
+  sessionTimer = setInterval(tick, every);
+  sessionTimer.unref?.();
 }
 
 async function shutdown() {
@@ -1404,6 +1422,7 @@ async function main() {
   engine.onSessionReceived = (session) => { offerSession(session).catch(() => {}); };
   await startControl();
   applySessionAutomation();
+  applySessionPeriodic();
   applyClipboard();
   if (process.env.OMARCHY_SYNC_NO_WATCHERS !== "1") {
     const pushInventory = () => engine.pushInventory().catch((error) => log(`inventory push failed: ${error.message}`));
