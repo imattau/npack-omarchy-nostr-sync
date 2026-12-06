@@ -200,8 +200,13 @@ export class Relay {
       if (type === "EVENT") connection.send(JSON.stringify(["OK", String(message[1]?.id || ""), false, "auth-required: authenticate first"]));
       else connection.send(JSON.stringify(["CLOSED", String(message[1] || ""), "auth-required: authenticate first"]));
       // The first challenge can arrive before a client is listening; repeat it with every refusal.
+      // At most every 2 s per connection, so a refused client cannot be talked into a loop.
       const challenge = this.challenges.get(connection);
-      if (challenge) connection.send(JSON.stringify(["AUTH", challenge]));
+      const now = Date.now();
+      if (challenge && now - (connection.lastAuthPrompt || 0) > 2000) {
+        connection.lastAuthPrompt = now;
+        connection.send(JSON.stringify(["AUTH", challenge]));
+      }
       return;
     }
 

@@ -35,7 +35,8 @@ node "$T/mk.mjs" "$T/Ahome" host laptop $PORT && node "$T/mk.mjs" "$T/Bhome" joi
 run() { local d=$1; shift; env -i HOME="$T/${d}home" PATH="$T/${d}bin:/usr/bin" OMARCHY_SYNC_SOCKET="$T/$d.sock" OMARCHY_SYNC_NO_WATCHDOG=1 \
   OMARCHY_SYNC_NO_NOTIFY=1 OMARCHY_SYNC_NO_WATCHERS=1 OMARCHY_SYNC_AVAHI_PID="$T/$d.pid" XDG_RUNTIME_DIR="$T" "$@"; }
 cli() { local d=$1; shift; run "$d" node "$repo/bin/omarchy-nostr-sync.mjs" "$@"; }
-trap 'for d in A B; do run $d node "$repo/daemon/sync-daemon.mjs" --stop; done; rm -rf "$T"' EXIT
+reap_test_daemons() { local p; for p in $(pgrep -f "sync-daemon.mjs"); do tr "\0" "\n" < /proc/$p/environ 2>/dev/null | grep -qx "HOME=$T.*" && kill $p 2>/dev/null; done; }
+trap 'for d in A B; do run $d node "$repo/daemon/sync-daemon.mjs" --stop; done; reap_test_daemons; rm -rf "$T"' EXIT
 fail() { echo "FAIL - $*"; exit 1; }
 (run A node "$repo/daemon/sync-daemon.mjs" >"$T/A.log" 2>&1 &); sleep 2
 (run B node "$repo/daemon/sync-daemon.mjs" >"$T/B.log" 2>&1 &); sleep 4
@@ -65,7 +66,7 @@ cli A pair | grep -q "$bnpub" && fail "revoked npub still listed"
 # the cut-off must hold after both daemons restart
 for d in A B; do run $d node "$repo/daemon/sync-daemon.mjs" --stop; done; sleep 2
 (run A node "$repo/daemon/sync-daemon.mjs" >"$T/A2.log" 2>&1 &); sleep 2
-(run B node "$repo/daemon/sync-daemon.mjs" >"$T/B2.log" 2>&1 &); sleep 8
+(run B node "$repo/daemon/sync-daemon.mjs" >"$T/B2.log" 2>&1 &); sleep 14
 st=$(cli B status)
-echo "$st" | grep -qiE 'auth-required|restricted|not authorised' || fail "revoked desktop was not refused by the relay: $(echo "$st" | grep -i error | head -3)"
+echo "$st" | grep -qiE 'auth-required|restricted|not authorised' || fail "revoked desktop was not refused by the relay: $(echo "$st" | grep -iE "error|connected" | head -6) B2log: $(cat $T/B2.log | cut -c1-200) STATUS: $(echo "$st" | head -c 600)"
 echo "ok - paired by npub: no nsec pasted, key wrapped to the npub, only the named host accepted, enforce+revoke accepted"

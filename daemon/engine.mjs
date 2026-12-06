@@ -65,6 +65,7 @@ import { planDotfileApply } from "./dotmerge.mjs";
 import { aiResolve } from "./aiconflict.mjs";
 import { HybridClock, judgeStoreWrite } from "./hlc.mjs";
 import { Outbox } from "./outbox.mjs";
+import { refusal as clipboardRefusal, shouldApply as clipboardShouldApply } from "./clipboard.mjs";
 import { buildPairEvent, openPairEvent, parseNpub, npubOf, PAIR_KIND, PAIR_PREFIX } from "./pairing.mjs";
 import { RelayMirror, isMirrorUrl } from "./mirror.mjs";
 import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
@@ -134,6 +135,8 @@ export class SyncEngine {
     this.sessionDocsCache = new Map();
     this.inventoryDocsCache = new Map();
     this.mirrors = new Map();
+    this.clipboardApply = null; // set by the daemon: writes text to the local clipboard
+    this.lastClipboard = "";
     this.outbox = new Outbox(paths?.outbox || "", { log: (m) => this.log(m) });
     this.clock = new HybridClock({ last: Number(config.clock) || 0 });
     this.history = paths?.history ? new ConfigHistory(paths.history) : null;
@@ -301,8 +304,11 @@ export class SyncEngine {
   answerAuth(ws, challenge, url) {
     const event = this.authEvent(challenge, url);
     if (!ws || !event) return;
+    // One answer and one re-subscribe per challenge; a relay that keeps refusing us must not make us loop.
+    if (ws.answeredChallenge === challenge) return;
+    ws.answeredChallenge = challenge;
     ws.send(JSON.stringify(["AUTH", event]));
-    if (ws === this.ws) setTimeout(() => this.subscribe(), 300);
+    if (ws === this.ws && (ws.authRetries = (ws.authRetries || 0) + 1) <= 3) setTimeout(() => this.subscribe(), 300);
   }
 
   // ------------------------------------------------------------ pairing by npub
@@ -353,9 +359,11 @@ export class SyncEngine {
     const me = this.config.machine;
     const ws = await connectWebSocket(url).catch((error) => { throw new Error(`could not reach ${url}: ${error.message}`); });
     return await new Promise((resolve) => {
-      const done = (result) => { clearTimeout(timer); try { ws.close(1000, "paired"); } catch { /* closed */ } resolve(result); };
+      const done = (result) => { clearTimeout(timer); clearInterval(retry); try { ws.close(1000, "paired"); } catch { /* closed */ } resolve(result); };
       const timer = setTimeout(() => done({ ok: false, error: "Timed out: run `pair add` for this desktop's npub on the host, then try again." }), timeoutMs);
-      const subscribe = () => ws.send(JSON.stringify(["REQ", "pair", { kinds: [PAIR_KIND], authors: [hostPubkey], "#p": [me.pubkey] }]));
+      const subscribe = () => { try { ws.send(JSON.stringify(["REQ", "pair", { kinds: [PAIR_KIND], authors: [hostPubkey], "#p": [me.pubkey] }])); } catch { /* closed */ } };
+      // The host may not have added us yet: ask again every few seconds. The relay re-prompts for auth at most every 2 s.
+      const retry = setInterval(subscribe, 3000);
       ws.on("message", (raw) => {
         let message;
         try { message = JSON.parse(raw); } catch { return; }
@@ -397,7 +405,13 @@ export class SyncEngine {
         url,
         filter: () => { const s = this.space(); return s ? { kinds: [EVENT_KIND], "#p": [s.pubkey], limit: 5000 } : null; },
         onEvent: (event) => this.onEvent(event),
-        onAuth: (m, challenge) => { const ev = this.authEvent(challenge, url); if (ev) { m.sendRaw(["AUTH", ev]); setTimeout(() => m.subscribe(), 300); } },
+        onAuth: (m, challenge) => {
+          const ev = this.authEvent(challenge, url);
+          if (!ev || m.answeredChallenge === challenge) return;
+          m.answeredChallenge = challenge;
+          m.sendRaw(["AUTH", ev]);
+          if ((m.authRetries = (m.authRetries || 0) + 1) <= 3) setTimeout(() => m.subscribe(), 300);
+        },
         onConnected: (m) => {
           const sent = this.outbox.drain(url, (event) => m.send(event));
           // Also hand over current documents: the relay may have been offline for any of our edits.
@@ -833,6 +847,14 @@ export class SyncEngine {
               });
           }
         }
+      }
+    } else if (docId.startsWith("clipboard:")) {
+      // Never stored or replayed: written to the clipboard once, and only if it is fresh and safe.
+      if (this.config.clipboard.receive && this.clipboardApply
+          && clipboardShouldApply({ payload, selfDevice: this.config.deviceName, lastText: this.lastClipboard })) {
+        this.lastClipboard = payload.text;
+        this.clipboardApply(payload.text);
+        this.log(`clipboard received from ${device || "another desktop"} (${payload.text.length} chars)`);
       }
     } else if (docId.startsWith("inventory:")) {
       if (this.config.sync.inventory && payload && typeof payload === "object" && payload.v === INVENTORY_VERSION
@@ -2224,6 +2246,18 @@ export class SyncEngine {
     return { ok: true, published, session: payload };
   }
 
+  /** Publish a clipboard change if sending is on and the content is safe to send. Returns the reason it was skipped, or "". */
+  publishClipboard(text, types = []) {
+    if (!this.config.clipboard.send) return "off";
+    if (text === this.lastClipboard) return "unchanged";
+    const why = clipboardRefusal(text, types);
+    if (why) return why;
+    this.lastClipboard = text;
+    const at = Date.now();
+    this.publishNow(`clipboard:${this.config.deviceName}`, { text, at, device: this.config.deviceName }, this.clock.tick());
+    return "";
+  }
+
   /** Capture what is installed here and publish it for the other desktops. */
   async pushInventory(deps = {}) {
     if (!this.config.sync.inventory) return { ok: false, error: "Inventory sync is turned off." };
@@ -2597,6 +2631,7 @@ function categoryFor(docId) {
   if (docId.startsWith("presence:")) return "presence";
   if (docId.startsWith("session:")) return "session";
   if (docId.startsWith("inventory:")) return "inventory";
+  if (docId.startsWith("clipboard:")) return "clipboard";
   return "identities";
 }
 

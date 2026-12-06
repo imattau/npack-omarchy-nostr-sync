@@ -237,6 +237,10 @@ export function migrateConfig(input) {
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
   config.storeConflicts = config.storeConflicts && typeof config.storeConflicts === "object" ? config.storeConflicts : {};
+  config.clipboard = { send: false, receive: false, ...(config.clipboard || {}) };
+  config.clipboard.send = config.clipboard.send === true;
+  config.clipboard.receive = config.clipboard.receive === true;
+  config.sync.clipboard = config.clipboard.send;
   if (!Array.isArray(config.activity)) config.activity = [];
   {
     const p = config.pairing && typeof config.pairing === "object" ? config.pairing : {};

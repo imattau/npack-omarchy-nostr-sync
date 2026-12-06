@@ -96,6 +96,10 @@ function commandFromArgv(argv) {
     if (action === "history") return { cmd: "dotfiles.history", target: rest[0] || "" };
     if (action === "ai") return { cmd: "dotfiles.ai", mode: rest[0], agent: rest[1] };
   }
+  if (group === "clipboard") {
+    if (action === "send" || action === "receive") return { cmd: "clipboard.set", [action]: rest[0] === "on" };
+    return { cmd: "clipboard.get" };
+  }
   if (group === "pair") {
     if (action === "add") return { cmd: "pair.add", npub: rest[0] || "", name: rest.slice(1).join(" ") };
     if (action === "revoke") return { cmd: "pair.revoke", npub: rest[0] || "" };

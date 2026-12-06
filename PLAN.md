@@ -136,7 +136,7 @@ Do this before relying on the plugin off-LAN.
 - [x] Activity feed: `activity` / `activity undo [n]` (last 50 applied changes with snapshot-backed undo). CLI only, no panel view.
 - Opt-in live clipboard sync.
 - [x] Hotkey documented in README (not auto-installed). No Omarchy menu entry.
-- [ ] Opt-in live clipboard sync: not built.
+- [x] Opt-in live clipboard sync (`clipboard.mjs`, `clipboard send|receive on|off`, panel switches). Off by default, separate send/receive. Text only, <=4 KB; refuses secret patterns, password-looking tokens, private keys and password-manager copies; received clips must be <30 s old. Heuristic, not a guarantee: a password it does not recognise would still be sent while sending is on. e2e: `test/e2e-clipboard.sh` (fake wl-paste/wl-copy).
 - "Welcome back" / "parked" notifications tied to lock and unlock.
 
 ## Open questions

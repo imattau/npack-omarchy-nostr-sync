@@ -125,6 +125,7 @@ omarchy-nostr-sync dotfiles ai off|ask|auto [default|claude|codex|opencode]
 omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
 omarchy-nostr-sync session push [note] | list | show <device> | resume [device] [--dry-run] | auto on|off
 omarchy-nostr-sync relay mirror [add|remove <wss://relay>]   # extra relays carrying the same ciphertext; queued while offline
+omarchy-nostr-sync clipboard [send|receive on|off]      # live clipboard sync, off by default; short plain text only, secrets and password-manager copies are never sent
 omarchy-nostr-sync pair                                  # this desktop's npub, paired desktops
 omarchy-nostr-sync pair add <npub> [name]                # host: allow a new desktop and send it the group key (wrapped to its npub)
 omarchy-nostr-sync pair join <ws://host:7777> <host-npub> # new desktop: wait for the host, then join

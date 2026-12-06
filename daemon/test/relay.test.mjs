@@ -131,3 +131,13 @@ test("NIP-42: with requireAuth, unauthenticated connections cannot publish or su
   assert.equal((await c.waitFor((m) => m[0] === "OK" && m[1] === ev.id && m[2] === true)).length > 0, true);
   c.ws.close(); await h.close();
 });
+
+test("NIP-42: a refused client is re-prompted at most once per 2 s, so it cannot be driven into a loop", async () => {
+  const h = await harness({ requireAuth: true, authorize: () => false });
+  const c = await h.open();
+  for (let i = 0; i < 6; i++) c.ws.send(JSON.stringify(["REQ", "s" + i, { kinds: [1] }]));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(c.inbox.filter((m) => m[0] === "AUTH").length <= 1);
+  assert.equal(c.inbox.filter((m) => m[0] === "CLOSED").length, 6);
+  c.ws.close(); await h.close();
+});

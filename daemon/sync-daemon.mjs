@@ -42,6 +42,7 @@ import { LockWatcher, watchSleep } from "./autopush.mjs";
 import { diffInventory } from "./inventory.mjs";
 import { isMirrorUrl } from "./mirror.mjs";
 import { isAuthorized } from "./pairing.mjs";
+import { ClipboardWatcher, writeClipboard } from "./clipboard.mjs";
 import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
@@ -274,6 +275,7 @@ function statusSnapshot() {
   }));
   snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
   snapshot.conflictAi = config.conflicts?.ai || "off";
+  snapshot.clipboard = config.clipboard;
   snapshot.pairing = engine ? engine.pairInfo() : null;
   snapshot.mirrors = engine ? engine.mirrorStatus() : [];
   snapshot.storeConflicts = Object.keys(config.storeConflicts || {});
@@ -756,6 +758,16 @@ async function handleCommand(command) {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
       }
+      case "clipboard.get": return { id, ok: true, data: config.clipboard };
+      case "clipboard.set": {
+        if (typeof command.send === "boolean") config.clipboard.send = command.send;
+        if (typeof command.receive === "boolean") config.clipboard.receive = command.receive;
+        config.sync.clipboard = config.clipboard.send;
+        saveConfig(config);
+        applyClipboard();
+        broadcastStatus();
+        return { id, ok: true, data: config.clipboard };
+      }
       case "pair.info": return { id, ok: true, data: engine.pairInfo() };
       case "pair.add": return { id, ...engine.pairAdd(String(command.npub || ""), String(command.name || "")) };
       case "pair.revoke": return { id, ...engine.pairRevoke(String(command.npub || "")) };
@@ -1218,6 +1230,18 @@ async function pushSessionAuto(reason) {
 }
 
 /** (Re)start lock/suspend watchers according to config.session.autoPush. */
+let clipboardWatcher = null;
+function applyClipboard() {
+  if (!engine || (process.env.OMARCHY_SYNC_NO_WATCHERS === "1" && process.env.OMARCHY_SYNC_CLIPBOARD_TEST !== "1")) return;
+  engine.clipboardApply = (text) => { clipboardWatcher?.noteWritten(text); writeClipboard(text); };
+  if (config.clipboard.send) {
+    if (!clipboardWatcher) clipboardWatcher = new ClipboardWatcher({ log, onText: (text, types) => engine.publishClipboard(text, types) });
+    clipboardWatcher.start();
+  } else if (clipboardWatcher) {
+    clipboardWatcher.stop();
+  }
+}
+
 function applySessionAutomation() {
   if (lockWatcher) lockWatcher.stop();
   if (sleepWatcher) sleepWatcher.stop();
@@ -1376,6 +1400,7 @@ async function main() {
   engine.onSessionReceived = (session) => { offerSession(session).catch(() => {}); };
   await startControl();
   applySessionAutomation();
+  applyClipboard();
   if (process.env.OMARCHY_SYNC_NO_WATCHERS !== "1") {
     const pushInventory = () => engine.pushInventory().catch((error) => log(`inventory push failed: ${error.message}`));
     setTimeout(pushInventory, 30000).unref?.();

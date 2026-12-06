@@ -12,6 +12,7 @@ Rectangle {
   readonly property var parity: root && root.status && root.status.parity ? root.status.parity : []
   readonly property var conflicts: root && root.status && root.status.conflicts ? root.status.conflicts : []
   readonly property var storeConflicts: root && root.status && root.status.storeConflicts ? root.status.storeConflicts : []
+  readonly property var clip: root && root.status && root.status.clipboard ? root.status.clipboard : ({ send: false, receive: false })
   readonly property var pairing: root && root.status && root.status.pairing ? root.status.pairing : null
   readonly property string conflictAi: root && root.status && root.status.conflictAi ? root.status.conflictAi : "off"
 
@@ -299,6 +300,39 @@ Rectangle {
       bordered: true
       foreground: root.violet
       onClicked: root.request("pair.rotate")
+    }
+
+    PlainText {
+      text: "Clipboard sync"
+      color: root.fg
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+      font.bold: true
+    }
+
+    PlainText {
+      width: parent.width
+      wrapMode: Text.WordWrap
+      text: "Off by default. Sends short plain text only. Anything that looks like a password, token or key, or that a password manager copied, is never sent. Sending and receiving are separate switches."
+      color: root.muted
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+    }
+
+    Row {
+      spacing: Style.space(8)
+      Button {
+        text: tab.clip.send ? "Sending: on" : "Sending: off"
+        bordered: true
+        foreground: tab.clip.send ? root.emerald : root.muted
+        onClicked: root.request("clipboard.set", { send: !tab.clip.send })
+      }
+      Button {
+        text: tab.clip.receive ? "Receiving: on" : "Receiving: off"
+        bordered: true
+        foreground: tab.clip.receive ? root.emerald : root.muted
+        onClicked: root.request("clipboard.set", { receive: !tab.clip.receive })
+      }
     }
   }
 }
