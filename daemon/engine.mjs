@@ -2269,8 +2269,9 @@ export class SyncEngine {
     if (deps.onlyIfChanged) {
       // Periodic pushes: skip when nothing but the capture time differs.
       const prev = this.config.session.devices[this.selfId()];
-      const shape = (s) => JSON.stringify([s.activeWorkspace, s.windows, (s.repos || []).map((r) => [r.root, r.branch, r.head, r.dirtyFiles, r.unpushed])]);
-      if (prev && shape(prev) === shape(captured)) return { ok: true, unchanged: true, published: false };
+      // The plugin version counts as a change, so an updated desktop republishes once with its new diagnostics.
+      const shape = (s) => JSON.stringify([s.plugin || captured.plugin || PLUGIN_VERSION, s.activeWorkspace, s.windows, (s.repos || []).map((r) => [r.root, r.branch, r.head, r.dirtyFiles, r.unpushed])]);
+      if (prev && prev.plugin === PLUGIN_VERSION && shape(prev) === shape(captured)) return { ok: true, unchanged: true, published: false };
     }
     const device = this.config.deviceName;
     // Repos with uncommitted or unpushed work travel as handoffs so resume can
