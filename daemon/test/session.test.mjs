@@ -125,3 +125,12 @@ test("helpers", () => {
   assert.equal(toPortablePath("/home/u/Work", "/home/u"), "~/Work");
   assert.equal(fromPortablePath("~/Work", "/x"), "/x/Work");
 });
+
+test("resume starts a fresh claude when the transcript is not on this desktop", async () => {
+  const { planResume } = await import("../session.mjs");
+  const session = { windows: [{ class: "t", workspace: "1", procs: [{ program: "claude", cwd: "~/p", claudeSession: "abc" }] }] };
+  const withIt = planResume(session, { home: "/h", hasTranscript: () => true });
+  const without = planResume(session, { home: "/h", hasTranscript: () => false });
+  assert.deepEqual(withIt.actions[0].command, ["claude", "--resume", "abc"]);
+  assert.deepEqual(without.actions[0].command, ["claude"]);
+});

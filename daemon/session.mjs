@@ -192,6 +192,8 @@ export async function captureSession({
       class: String(client.class || "").slice(0, 80),
       title: String(client.title || "").slice(0, 120),
       workspace: String(client.workspace?.name ?? ""),
+      floating: client.floating === true,
+      size: Array.isArray(client.size) ? client.size.slice(0, 2).map((n) => Math.round(Number(n)) || 0) : undefined,
       procs: procs.filter((p) => p.program !== "shell" || !programCwds.has(p.cwd)),
     });
   }
@@ -231,7 +233,7 @@ function shellQuote(value) {
  * Turn a captured session into actions for this desktop. Pure: nothing is
  * launched here, so the same plan backs `--dry-run` and the real resume.
  */
-export function planResume(session, { home, exists = () => true } = {}) {
+export function planResume(session, { home, exists = () => true, hasTranscript = () => true } = {}) {
   const actions = [];
   const skipped = [];
   const seen = new Set();
@@ -250,7 +252,9 @@ export function planResume(session, { home, exists = () => true } = {}) {
         continue;
       }
       let command = [];
-      if (proc.program === "claude") command = proc.claudeSession ? ["claude", "--resume", proc.claudeSession] : ["claude"];
+      // Transcripts live in ~/.claude and are deliberately not synced (large, private):
+      // without the transcript here, start a fresh session in the same directory.
+      if (proc.program === "claude") command = proc.claudeSession && hasTranscript(cwd, proc.claudeSession) ? ["claude", "--resume", proc.claudeSession] : ["claude"];
       else if (proc.program !== "shell") command = [proc.program];
       actions.push({
         type: "terminal",

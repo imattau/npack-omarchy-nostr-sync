@@ -47,7 +47,7 @@ import {
   readPortableMcpConfigs,
   applyPortableMcpConfig,
 } from "./ai-configs.mjs";
-import { captureSession, planResume, resumeSession, repoIsClean, fromPortablePath, SESSION_VERSION } from "./session.mjs";
+import { captureSession, planResume, resumeSession, repoIsClean, fromPortablePath, claudeProjectDirName, SESSION_VERSION } from "./session.mjs";
 import { captureGitHandoff, applyGitHandoff, MAX_HANDOFF_HISTORY } from "./handoff.mjs";
 import {
   captureCustomTheme,
@@ -2160,7 +2160,12 @@ export class SyncEngine {
       return { ok: false, error: device ? `No session from "${device}".` : "No session from another desktop yet." };
     }
     const home = homedir();
-    const plan = planResume(session, { home, exists: (p) => existsSync(p), ...deps });
+    const plan = planResume(session, {
+      home,
+      exists: (p) => existsSync(p),
+      hasTranscript: (cwd, id) => existsSync(join(home, ".claude", "projects", claudeProjectDirName(cwd), `${id}.jsonl`)),
+      ...deps,
+    });
 
     // Rebuild repo state first so terminals open on the right code.
     const repoResults = [];

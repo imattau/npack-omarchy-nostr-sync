@@ -75,10 +75,9 @@ Not built yet:
 - [x] Auto-push on lock/suspend (opt-in `session auto on`), "Continue from <device>?" notification with a Continue button (fresh sessions only), "Welcome back" on unlock. Hotkey/menu: see Phase 4.
 - [x] Sessions tab: list, Send my session, Continue, auto-push and notify toggles (loads clean; not visually verified).
 - [ ] Real (non-dry-run) resume has not been exercised on a live desktop.
-- [ ] Claude session transcripts live in ~/.claude, not synced: `--resume <id>`
-      only works if that transcript exists on the target. Decide: sync
-      transcripts (large, private) vs. start fresh with a handoff note.
-- [ ] ncc-browser tabs; Hyprland window geometry/ordering.
+- [x] Decision: transcripts are NOT synced (large, private). Resume uses `--resume <id>` only if the transcript exists here, otherwise starts a fresh `claude` in the same directory.
+- [x] Window floating/size captured (informational; not re-applied).
+- [ ] ncc-browser tabs: not built.
 
 ## Phase 1b: optional git transport for repo state (ngit / NIP-34)
 
