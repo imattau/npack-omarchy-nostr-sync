@@ -2333,8 +2333,11 @@ export class SyncEngine {
     const plan = installPlan(diff);
     if (!confirm || plan.commands.length === 0) return { ok: true, from: res.from, confirmed: false, plan };
     if (process.env.OMARCHY_SYNC_NO_LAUNCH === "1") return { ok: true, from: res.from, confirmed: true, launched: false, plan };
+    // Hand the terminal to Hyprland so it is a normal window owned by the desktop, not a child of this daemon.
+    // (A timeout here used to kill the launcher, and with it the terminal, five seconds in.)
     const launch = deps.launch || ((script) => new Promise((resolve) => {
-      execFile("omarchy-launch-terminal", ["--", "bash", "-c", script], { timeout: 5000 }, (error) => resolve(!error));
+      const quoted = `'${String(script).replace(/'/g, "'\\''")}'`;
+      execFile("hyprctl", ["dispatch", "exec", `omarchy-launch-terminal -- bash -c ${quoted}`], { timeout: 5000 }, (error, stdout) => resolve(!error && !/error/i.test(String(stdout || ""))));
     }));
     const launched = await launch(planScript(plan));
     return { ok: launched, from: res.from, confirmed: true, launched, plan, error: launched ? undefined : "Could not open a terminal." };
