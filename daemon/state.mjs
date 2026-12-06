@@ -195,7 +195,7 @@ export function migrateConfig(input) {
     autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),
   };
-  config.notify = { drops: true, peers: false, updates: false, sessions: true, ...(config.notify || {}) };
+  config.notify = { drops: true, peers: false, updates: false, sessions: true, undo: true, ...(config.notify || {}) };
   config.dotfiles = {
     hyprBindings: true, terminals: true, promptAndEditor: true, lastAppliedAt: 0, digests: {},
     ...(config.dotfiles || {}),

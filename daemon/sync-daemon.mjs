@@ -1152,7 +1152,17 @@ async function main() {
     return;
   }
 
-  if (await probeRunning()) {
+  // The shell recreates the service on plugin reloads: the new daemon can start
+  // while the old one is still shutting down. Give it a moment to let go of the
+  // socket before concluding that another instance really owns it.
+  const graceMs = Number(process.env.OMARCHY_SYNC_TAKEOVER_MS || 4000);
+  const deadline = Date.now() + graceMs;
+  let occupied = await probeRunning();
+  while (occupied && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    occupied = await probeRunning();
+  }
+  if (occupied) {
     log("another instance is already running");
     process.exit(0);
     return;

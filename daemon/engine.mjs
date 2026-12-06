@@ -58,7 +58,7 @@ import {
   customThemeDir,
 } from "./dotfiles.mjs";
 import { saveSnapshot, listSnapshots, readSnapshot } from "./snapshots.mjs";
-import { sendDesktopNotification } from "./notify.mjs";
+import { sendDesktopNotification, notifyWithActions } from "./notify.mjs";
 import {
   captureClipboard,
   writeClipboard,
@@ -430,7 +430,7 @@ export class SyncEngine {
     }
 
     try {
-      this.applyRemote(docId, envelope.payload, updatedAt, event.pubkey);
+      this.applyRemote(docId, envelope.payload, updatedAt, event.pubkey, envelope.device);
     } catch (error) {
       this.setError(`apply ${docId}: ${String(error.message || error).slice(0, 200)}`);
     }
@@ -474,7 +474,7 @@ export class SyncEngine {
     );
   }
 
-  applyRemote(docId, payload, updatedAt, author) {
+  applyRemote(docId, payload, updatedAt, author, device = "") {
     let needsSave = false;
     if (docId.startsWith("identity:")) {
       const pubkey = docId.slice("identity:".length);
@@ -518,10 +518,14 @@ export class SyncEngine {
         needsSave = true;
         if (this.config.sync.applyLook) {
           this.lookApplying = true;
+          let undoSnapshot = null;
+          let lookWillChange = false;
           captureLook()
-            .then((current) => this.paths.snapshots
-              ? saveSnapshot(this.paths.snapshots, "look", current, `${current.theme || "look"}`).catch(() => {})
-              : null)
+            .then(async (current) => {
+              lookWillChange = lookDiffers(current, payload);
+              if (!this.paths.snapshots) return;
+              undoSnapshot = await saveSnapshot(this.paths.snapshots, "look", current, `${current.theme || "look"}`).catch(() => null);
+            })
             .then(() => this.resolveWallpaperBlob(payload))
             .then((resolved) => applyLook(resolved, { applyBarLayout: this.config.sync.autoApplyBarLayout, log: this.log }))
             .then(async (results) => {
@@ -537,6 +541,9 @@ export class SyncEngine {
               }
               this.lookApplying = false;
               this.changed();
+              // Only offer Undo when the look really changed: replay at connect
+              // re-delivers the current look and must stay silent.
+              if (lookWillChange && !failure) this.offerUndo({ what: "look & feel", category: "look", snapshot: undoSnapshot, from: device });
             })
             .catch((error) => {
               this.lookApplying = false;
@@ -558,17 +565,18 @@ export class SyncEngine {
           this.aiConfigDocsCache.set(docId, { payload, updatedAt });
           if (this.config.sync.applyAiConfigs) {
             this.aiConfigApplying = true;
+            let undoSnapshot = null;
             readPortableAiConfigs()
-              .then((current) => {
+              .then(async (current) => {
                 const match = current.find((item) => item.id === payload.id);
                 if (match && this.paths.snapshots) {
-                  return saveSnapshot(this.paths.snapshots, "ai-configs", { configs: [match] }, payload.id).catch(() => {});
+                  undoSnapshot = await saveSnapshot(this.paths.snapshots, "ai-configs", { configs: [match] }, payload.id).catch(() => null);
                 }
-                return null;
               })
               .then(() => applyPortableAiConfig(payload))
               .then((res) => {
                 if (res.ok) {
+                  this.offerUndo({ what: `AI config ${payload.id}`, category: "ai-configs", snapshot: undoSnapshot, from: device });
                   this.config.aiConfigs.configs[payload.id] = { digest: payload.digest, updatedAt };
                   this.config.aiConfigs.lastAppliedAt = Date.now();
                   this.persist();
@@ -659,17 +667,18 @@ export class SyncEngine {
           this.dotfileDocsCache.set(docId, { payload, updatedAt });
           if (this.config.sync.applyDotfiles) {
             this.dotfileApplying = true;
+            let undoSnapshot = null;
             readPortableDotfiles(this.config.dotfiles)
-              .then((current) => {
+              .then(async (current) => {
                 const match = current.find((item) => item.id === payload.id);
                 if (match && this.paths.snapshots) {
-                  return saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => {});
+                  undoSnapshot = await saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => null);
                 }
-                return null;
               })
               .then(() => applyPortableDotfile(payload))
               .then((res) => {
                 if (res.ok) {
+                  this.offerUndo({ what: `dotfile ${payload.id}`, category: "dotfiles", snapshot: undoSnapshot, from: device });
                   this.config.dotfiles.digests[payload.id] = { digest: payload.digest, updatedAt };
                   this.config.dotfiles.lastAppliedAt = Date.now();
                   this.persist();
@@ -1274,6 +1283,23 @@ export class SyncEngine {
     } finally {
       this.replicatingBlobs = false;
     }
+  }
+
+  /** "Applied X from <device>. Undo": a notification button that restores the pre-apply snapshot. */
+  async offerUndo({ what, category, snapshot, from }) {
+    if (!snapshot?.id || this.config.notify?.undo === false) return "";
+    const choice = await notifyWithActions({
+      title: `Applied ${what} from ${from || "another desktop"}`,
+      body: "Not what you wanted? Undo restores what you had.",
+      actions: [{ id: "undo", label: "Undo" }],
+      timeoutMs: 20000,
+      urgency: "low",
+    });
+    if (choice !== "undo") return choice;
+    const res = await this.restoreSnapshot(category, snapshot.id).catch((error) => ({ ok: false, error: String(error.message || error) }));
+    this.log(`undo ${category} ${snapshot.id}: ${res.ok ? "restored" : res.error}`);
+    if (!res.ok) this.setError(`undo: ${res.error}`.slice(0, 200));
+    return "undo";
   }
 
   async listSnapshots(category = "") {
@@ -2068,6 +2094,16 @@ export class SyncEngine {
       this.restart();
     }
   }
+}
+
+/** True when applying `payload` would change something relative to the captured look. */
+export function lookDiffers(current, payload) {
+  if (!current || !payload) return false;
+  for (const key of Object.keys(payload)) {
+    if (key === "barLayout" || key === "updatedAt") continue;
+    if (JSON.stringify(payload[key]) !== JSON.stringify(current[key])) return true;
+  }
+  return false;
 }
 
 function categoryFor(docId) {
