@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- Each session now carries its plugin version and a small capture diagnostic (did hyprctl answer, how many windows and processes were visible, which programs sit under each window). `session list` shows them, so an empty capture on another desktop can be explained without running anything there.
+
 ## 0.9.0
 
 - Pairing is automatic: a desktop that publishes something we can decrypt holds the same group key (same npub), so it is paired without `pair add` / `pair join`. A desktop you revoke stays revoked (it is not paired again), and key rotation reaches every paired desktop. `pair add` / `pair join` remain for bringing in a desktop that does not have the group key yet. e2e: `test/e2e-autopair.sh`.
