@@ -19,6 +19,8 @@ export const SESSION_VERSION = 1;
 // represented by its working directory alone.
 const WATCHED = new Set(["claude", "nvim", "vim", "hx", "btop", "lazygit", "yazi", "tmux"]);
 const SHELLS = new Set(["bash", "zsh", "fish", "sh", "nu"]);
+// Helpers that sit under a terminal but say nothing about what the user was doing.
+const IGNORED = new Set(["sleep", "cat", "less", "tail", "head", "sh", "dash"]);
 const MAX_WINDOWS = 60;
 const MAX_PROCS_PER_WINDOW = 12;
 const MAX_REPOS = 20;
@@ -187,6 +189,15 @@ export async function captureSession({
       procs.push(entry);
       cwds.add(proc.cwd);
       if (procs.length >= MAX_PROCS_PER_WINDOW) break;
+    }
+    // A terminal running a program we do not know (not a shell, not on the watch list) still has a
+    // working directory worth reopening: record it as a plain terminal there.
+    if (!procs.length) {
+      const stray = descendants(table, Number(client.pid)).find((proc) => proc.cwd && proc.cwd !== "/" && !IGNORED.has(proc.comm));
+      if (stray) {
+        procs.push({ program: "shell", cwd: toPortablePath(stray.cwd, home) });
+        cwds.add(stray.cwd);
+      }
     }
     diag.windows.push({ class: String(client.class || "").slice(0, 40), pid: Number(client.pid) || 0, known: table.has(Number(client.pid)), descendants: descendants(table, Number(client.pid)).map((p) => p.comm).slice(0, 8) });
     // A shell sitting in the same directory as a program adds nothing.

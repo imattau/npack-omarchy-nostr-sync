@@ -134,3 +134,20 @@ test("resume starts a fresh claude when the transcript is not on this desktop", 
   assert.deepEqual(withIt.actions[0].command, ["claude", "--resume", "abc"]);
   assert.deepEqual(without.actions[0].command, ["claude"]);
 });
+
+test("a terminal running an unknown program still resumes as a terminal in its directory", async () => {
+  const { home, proc } = fixture();
+  const work = join(home, "Work");
+  const add = (pid, ppid, comm, cwd) => {
+    mkdirSync(join(proc, String(pid)));
+    writeFileSync(join(proc, String(pid), "stat"), `${pid} (${comm}) S ${ppid} 0 0 0\n`);
+    symlinkSync(cwd, join(proc, String(pid), "cwd"));
+  };
+  add(400, 1, "ghostty", home); add(401, 400, "agy", work); add(402, 401, "sleep", "/");
+  const clients = [{ pid: 400, class: "org.omarchy.agent", title: "agent", mapped: true, workspace: { name: "1" } }];
+  const hyprctl = async (args) => ({ ok: true, stdout: args[0] === "clients" ? JSON.stringify(clients) : JSON.stringify({ name: "1" }) });
+  const s = await captureSession({ home, procRoot: proc, hyprctl });
+  assert.deepEqual(s.windows[0].procs, [{ program: "shell", cwd: "~/Work" }]);
+  assert.equal(s.diag.windows[0].known, true);
+  assert.ok(s.diag.windows[0].descendants.includes("agy"));
+});
