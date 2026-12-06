@@ -252,13 +252,17 @@ export function migrateConfig(input) {
     const p = config.pairing && typeof config.pairing === "object" ? config.pairing : {};
     const devices = {};
     for (const [k, v] of Object.entries(p.devices && typeof p.devices === "object" ? p.devices : {})) {
-      if (/^[0-9a-f]{64}$/.test(k)) devices[k] = { name: String(v?.name || "").slice(0, 60), addedAt: Number(v?.addedAt) || 0 };
+      if (/^[0-9a-f]{64}$/.test(k)) devices[k] = { name: String(v?.name || "").slice(0, 60), addedAt: Number(v?.addedAt) || 0, ...(v?.auto === true ? { auto: true } : {}) };
     }
     const hosts = {};
     for (const [k, v] of Object.entries(p.hosts && typeof p.hosts === "object" ? p.hosts : {})) {
       if (/^[0-9a-f]{64}$/.test(k)) hosts[k] = { device: String(v?.device || "").slice(0, 60), at: Number(v?.at) || 0 };
     }
-    config.pairing = { devices, hosts, enforce: p.enforce === true, useMachineAuth: p.useMachineAuth === true };
+    const revoked = {};
+    for (const [k, v] of Object.entries(p.revoked && typeof p.revoked === "object" ? p.revoked : {})) {
+      if (/^[0-9a-f]{64}$/.test(k)) revoked[k] = Number(v) || 0;
+    }
+    config.pairing = { devices, hosts, revoked, enforce: p.enforce === true, useMachineAuth: p.useMachineAuth === true };
   }
   config.clock = Number.isFinite(config.clock) ? config.clock : 0;
 
