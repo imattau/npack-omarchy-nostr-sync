@@ -364,7 +364,7 @@ export class SyncEngine {
       return;
     }
     if (!Array.isArray(message)) return;
-    if (message[0] === "EVENT") this.onEvent(message[1]);
+    if (message[0] === "EVENT") this.onEvent(eventFromFrame(message));
     else if (message[0] === "EOSE") this.onEose();
     else if (message[0] === "CLOSED") this.lastError = String(message[2] || "relay closed the subscription").slice(0, 300);
     else if (message[0] === "NOTICE") {
@@ -2094,6 +2094,11 @@ export class SyncEngine {
       this.restart();
     }
   }
+}
+
+/** Accepts both frame orders: ["EVENT", subId, event] (NIP-01) and the legacy ["EVENT", event, subId]. */
+export function eventFromFrame(message) {
+  return message[1] && typeof message[1] === "object" ? message[1] : message[2];
 }
 
 /** True when applying `payload` would change something relative to the captured look. */

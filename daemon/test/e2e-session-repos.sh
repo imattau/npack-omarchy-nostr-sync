@@ -36,7 +36,7 @@ import fs from "node:fs"; import path from "node:path";
 const [,, home, mode, device, port, shareFrom] = process.argv;
 let c = defaultConfig();
 if (shareFrom) { const a = JSON.parse(fs.readFileSync(shareFrom)); const m = newIdentity("m"); c = { ...a, machine: { nsec: m.nsec, pubkey: m.pubkey } }; }
-c.relay.mode = mode; c.relay.port = Number(port); c.deviceName = device;
+c.relay.mode = mode; c.relay.port = Number(port); c.deviceName = device; if (process.env.STANDARD) c.relay.standardFrames = true;
 if (mode === "join") c.relay.url = \`ws://127.0.0.1:\${port}\`;
 const file = path.join(home, ".config", "omarchy", "nostr-sync", "config.json");
 fs.mkdirSync(path.dirname(file), { recursive: true });

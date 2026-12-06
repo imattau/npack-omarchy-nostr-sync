@@ -1177,6 +1177,7 @@ async function main() {
   log(`starting for ${config.deviceName}, ${config.identities.length} identities, relay ${config.relay.mode}`);
 
   relay = new Relay({
+    standardFrames: config.relay.standardFrames === true,
     path: paths.relayEvents,
     log,
     onChange: () => {

@@ -47,8 +47,12 @@ function matchesFilter(event, filter) {
 }
 
 export class Relay {
-  constructor({ path, log = () => {}, onChange = () => {} }) {
+  constructor({ path, log = () => {}, onChange = () => {}, standardFrames = false }) {
     this.path = path;
+    // NIP-01 says ["EVENT", subId, event]. Earlier versions of this plugin sent
+    // the event first, and their client reads position 1, so standard frames are
+    // opt-in until every desktop runs a client that accepts both orders.
+    this.standardFrames = standardFrames;
     this.log = log;
     this.onChange = onChange;
     this.events = [];
@@ -154,11 +158,16 @@ export class Relay {
     return results.sort((a, b) => a.created_at - b.created_at);
   }
 
+  /** An EVENT frame in the configured order. */
+  eventFrame(subId, event) {
+    return JSON.stringify(this.standardFrames ? ["EVENT", subId, event] : ["EVENT", event, subId]);
+  }
+
   broadcast(event) {
     for (const [connection, subs] of this.subscriptions) {
-      for (const filters of subs.values()) {
+      for (const [subId, filters] of subs) {
         if (!filters.some((filter) => matchesFilter(event, filter))) continue;
-        connection.send(JSON.stringify(["EVENT", event]));
+        connection.send(this.eventFrame(subId, event));
         break;
       }
     }
@@ -212,7 +221,7 @@ export class Relay {
         return;
       }
       subs.set(subId, filters);
-      for (const event of this.query(filters)) connection.send(JSON.stringify(["EVENT", event, subId]));
+      for (const event of this.query(filters)) connection.send(this.eventFrame(subId, event));
       connection.send(JSON.stringify(["EOSE", subId]));
       return;
     }

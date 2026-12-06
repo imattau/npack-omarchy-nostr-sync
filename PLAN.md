@@ -31,7 +31,7 @@ Sync today means "keep settings equal". Swapping machines also needs:
 
 - [x] Handoff: `git diff --binary HEAD`, `--3way` fallback, base-HEAD mismatch
       reported, tests in `daemon/test/handoff.test.mjs`. (staged-vs-unstaged still open)
-- [ ] Handoff: bundle unpushed commits via `git bundle` (optional field).
+- [x] Handoff: unpushed commits via `git bundle` (fast-forward, or kept on `refs/nostr-sync/handoff-*` when diverged); staged vs unstaged restored.
 - [x] Diagnose daemon restart churn. Root cause: not the daemon. The shell
       watches the plugin folder ("Local plugin changed" x~30 per replacement) and
       recreates Service.qml, which kills and restarts the daemon. An npack
@@ -49,11 +49,10 @@ Sync today means "keep settings equal". Swapping machines also needs:
       touching the live copy (previously a failed copy/validate after `rm -rf`
       left no plugin). Sources and sandbox tests in `packaging/` (`./test.sh`).
       The npack package must ship these for the fix to survive `npack update`.
-- [ ] Debounce: make the daemon tolerate a Service recreate within ~2s instead of
-      a full stop/start (relay, avahi and discovery all drop and re-form).
-- [ ] "Applied look from <device>. Undo" notification backed by snapshots.
-- [~] Restore `daemon/test/` (started: handoff tests only; crypto/relay/engine tests still missing) (README references it; absent in the shipped copy).
-- [ ] Split `SyncPopup.qml` into per-card components.
+- [x] A starting daemon now waits up to 4 s for a shutting-down predecessor instead of exiting 0 (which cost a 10 s retry). The Service still restarts the daemon on reload; avoiding the restart entirely was judged not worth detaching the daemon from the shell.
+- [x] "Applied <look|ai-config|dotfile> from <device>. Undo" notification backed by snapshots (look only when it actually changed). Test sandbox escaped once and overwrote the real ~/.config/starship.toml; restored from Omarchy's stock file, test now refuses to run outside its sandbox.
+- [x] Restore `daemon/test/`: crypto (BIP-340 vector 0, NIP-19 vectors, NIP-44 round trip/tamper), relay (store, forged event, replaceable, live), handoff, session, undo, autopush, plus e2e scripts. Found: relay sends EVENT frames in non-NIP-01 order (event before subId); fixed behind `relay.standardFrames` (opt-in, engine client now reads both) so a mixed-version fleet keeps syncing.
+- [x] Split `SyncPopup.qml` (2621 -> 1205 lines) into 5 tab and 5 subview files; loads with no binding errors under `omarchy agent look plugin` (clicks and visuals not verified).
 
 ## Phase 1: "Continue on..." (session handoff)
 
@@ -72,12 +71,9 @@ Built (`daemon/session.mjs`, `omarchy-nostr-sync session ...`):
       `daemon/test/e2e-session.sh` (two real daemons on localhost).
 
 Not built yet:
-- [ ] Repo state transfer on resume: link a handoff (patch + untracked, plus
-      `git bundle` for unpushed commits) per dirty/unpushed repo, apply before
-      launching terminals. Existing `handoff` is manual and per-repo.
-- [ ] Auto-push on lock/suspend; "Continue from <device>?" notification with a
-      Continue action; bar action and hotkey "Send to <device>".
-- [ ] Panel card: list devices' sessions, Continue button, dry-run preview.
+- [x] Repo state transfer on resume: session push attaches a handoff per dirty/unpushed repo; resume applies it before launching, only to a clean checkout. e2e: `test/e2e-session-repos.sh`.
+- [x] Auto-push on lock/suspend (opt-in `session auto on`), "Continue from <device>?" notification with a Continue button (fresh sessions only), "Welcome back" on unlock. Hotkey/menu: see Phase 4.
+- [x] Sessions tab: list, Send my session, Continue, auto-push and notify toggles (loads clean; not visually verified).
 - [ ] Real (non-dry-run) resume has not been exercised on a live desktop.
 - [ ] Claude session transcripts live in ~/.claude, not synced: `--resume <id>`
       only works if that transcript exists on the target. Decide: sync
