@@ -120,13 +120,20 @@ export const diffIsEmpty = (d) => !d.packages.native.length && !d.packages.aur.l
  * Commands that would bring this desktop level. Each is an argv array (never a
  * shell string); anything that fails validation is reported, not run.
  */
-export function installPlan(diff) {
+export function installPlan(diff, { sources = {} } = {}) {
   const commands = [];
   const rejected = [];
-  const native = diff.packages.native.filter((p) => (isPackageName(p) ? true : (rejected.push(`package ${JSON.stringify(p)}`), false)));
-  const aur = diff.packages.aur.filter((p) => (isPackageName(p) ? true : (rejected.push(`package ${JSON.stringify(p)}`), false)));
-  if (native.length) commands.push({ label: `${native.length} packages`, argv: ["omarchy-pkg-add", ...native] });
-  if (aur.length) commands.push({ label: `${aur.length} AUR packages`, argv: ["omarchy-pkg-aur-add", ...aur] });
+  // One command per package: a package that is missing or conflicts must not take the rest down with it.
+  // `sources[pkg]` is where THIS desktop can get it ("repo" | "aur" | "none"); the other desktop's idea of
+  // native vs AUR does not carry over (a package in its repo can be AUR-only here).
+  const add = (pkg, preferred) => {
+    if (!isPackageName(pkg)) { rejected.push(`package ${JSON.stringify(pkg)}`); return; }
+    const where = sources[pkg] || preferred;
+    if (where === "none") { rejected.push(`package ${pkg} (not found in this desktop's repos or the AUR)`); return; }
+    commands.push({ label: pkg, argv: [where === "aur" ? "omarchy-pkg-aur-add" : "omarchy-pkg-add", pkg] });
+  };
+  for (const pkg of diff.packages.native) add(pkg, "repo");
+  for (const pkg of diff.packages.aur) add(pkg, "aur");
   for (const app of diff.webapps) {
     if (!WEBAPP_NAME.test(app.name) || !isHttpUrl(app.url)) { rejected.push(`webapp ${JSON.stringify(app.name)}`); continue; }
     commands.push({ label: `webapp ${app.name}`, argv: ["omarchy-webapp-install", app.name, app.url, app.icon || app.name] });
@@ -143,14 +150,18 @@ const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 /** One reviewable shell script for a terminal; argv elements are single-quoted. */
 export function planScript(plan) {
   const listing = plan.commands.map((c) => `echo ${shq("  - " + c.argv.join(" "))}`);
-  const body = plan.commands.map((c) => `echo; echo ${shq("==> " + c.label)}; ${c.argv.map(shq).join(" ")} || echo ${shq("!! failed: " + c.label)}`);
+  const body = plan.commands.map((c) => `echo; echo ${shq("==> " + c.label)}; ${c.argv.map(shq).join(" ")} || { echo ${shq("!! failed: " + c.label)}; failed+=(${shq(c.label)}); }`);
+  const skipped = (plan.rejected || []).map((r) => `echo ${shq("  skipped: " + r)}`);
   return [
     "set +e",
+    "failed=()",
     `echo ${shq("Nostr Sync wants to run:")}`,
     ...listing,
+    ...skipped,
     `printf '\\nProceed? [y/N] '; read -r answer`,
     `case "$answer" in y|Y|yes) ;; *) echo Cancelled.; sleep 1; exit 0;; esac`,
     ...body,
-    "echo; echo Done. Press Enter to close.; read -r _",
+    `echo; if [ \${#failed[@]} -gt 0 ]; then echo "Failed (the rest were installed): \${failed[*]}"; else echo "Everything installed."; fi`,
+    "echo; echo Press Enter to close.; read -r _",
   ].join("\n");
 }

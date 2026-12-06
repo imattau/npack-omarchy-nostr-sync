@@ -68,7 +68,7 @@ import { Outbox } from "./outbox.mjs";
 import { refusal as clipboardRefusal, shouldApply as clipboardShouldApply } from "./clipboard.mjs";
 import { buildPairEvent, openPairEvent, parseNpub, npubOf, PAIR_KIND, PAIR_PREFIX } from "./pairing.mjs";
 import { RelayMirror, isMirrorUrl } from "./mirror.mjs";
-import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
+import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, isPackageName, INVENTORY_VERSION } from "./inventory.mjs";
 import {
   captureClipboard,
   writeClipboard,
@@ -2330,7 +2330,14 @@ export class SyncEngine {
     if (want("aur")) diff.packages.aur = res.diff.packages.aur;
     if (want("webapps")) diff.webapps = res.diff.webapps;
     if (want("themes")) diff.themes = res.diff.themes;
-    const plan = installPlan(diff);
+    // Where can this desktop get each package? Checked here, not on the other desktop.
+    const probe = deps.probe || ((cmd, args) => new Promise((r) => execFile(cmd, args, { timeout: 8000 }, (e) => r(!e))));
+    const sources = {};
+    for (const pkg of [...diff.packages.native, ...diff.packages.aur]) {
+      if (!isPackageName(pkg)) continue;
+      sources[pkg] = (await probe("pacman", ["-Si", "--", pkg])) ? "repo" : (await probe("yay", ["-Si", "--", pkg])) ? "aur" : "none";
+    }
+    const plan = installPlan(diff, { sources });
     if (!confirm || plan.commands.length === 0) return { ok: true, from: res.from, confirmed: false, plan };
     if (process.env.OMARCHY_SYNC_NO_LAUNCH === "1") return { ok: true, from: res.from, confirmed: true, launched: false, plan };
     // Hand the terminal to Hyprland so it is a normal window owned by the desktop, not a child of this daemon.

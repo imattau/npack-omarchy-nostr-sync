@@ -57,6 +57,6 @@ echo "$plan" | grep -q 'evil' && fail "hostile package name reached the plan"
 
 cli B inventory install --yes --only=packages | grep -q '"launched": true' || fail "confirmed install did not launch"
 script=$(cat "$T/launch.args")
-echo "$script" | grep -q "'omarchy-pkg-add' 'neovim' 'ripgrep'" || fail "script missing the package command: $script"
+echo "$script" | grep -q "'omarchy-pkg-add' 'neovim'" && echo "$script" | grep -q "'omarchy-pkg-add' 'ripgrep'" || fail "script missing the per-package commands: $script"
 echo "$script" | grep -q 'omarchy-webapp-install' && fail "--only=packages should not include the webapp"
 echo "ok - inventory crossed devices; diff excludes hardware/hostile names; install needs --yes and only runs validated argv"

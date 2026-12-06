@@ -73,7 +73,8 @@ test("plan: argv arrays only, hostile values are rejected not run", () => {
   assert.deepEqual(plan.commands[0].argv, ["omarchy-pkg-add", "ripgrep"]);
   assert.equal(plan.rejected.length, 5);
   const script = planScript(plan);
-  assert.ok(!script.includes("rm -rf"));
+  // a rejected name may be shown to the user, but only as quoted text in an echo, never as a command
+  for (const line of script.split("\n").filter((l) => l.includes("rm -rf"))) assert.ok(/^echo '.*'$/.test(line), line);
   assert.match(script, /'omarchy-pkg-add' 'ripgrep'/);
   assert.match(script, /read -r _/);
   // the plan is shown first and nothing runs without a "y"
@@ -87,4 +88,26 @@ test("hardware and boot packages are not suggested unless the profile opts in", 
   const remote = inv(["amd-ucode", "linux-zen", "nvidia-utils", "btrfs-progs", "ripgrep", "tlp"]);
   assert.deepEqual(diffInventory(local, remote).packages.native, ["ripgrep"]);
   assert.deepEqual(diffInventory(local, remote, { includeSystem: true }).packages.native.sort(), ["amd-ucode", "btrfs-progs", "linux-zen", "nvidia-utils", "ripgrep", "tlp"]);
+});
+
+test("each package is its own command, routed by where THIS desktop can get it", () => {
+  const diff = { packages: { native: ["ripgrep", "chatgpt-bin", "ghost-pkg"], aur: [] }, webapps: [], themes: [] };
+  const plan = installPlan(diff, { sources: { ripgrep: "repo", "chatgpt-bin": "aur", "ghost-pkg": "none" } });
+  assert.deepEqual(plan.commands.map((c) => c.argv), [["omarchy-pkg-add", "ripgrep"], ["omarchy-pkg-aur-add", "chatgpt-bin"]]);
+  assert.deepEqual(plan.rejected, ["package ghost-pkg (not found in this desktop's repos or the AUR)"]);
+});
+
+test("a failing package does not stop the rest, and the terminal says which failed", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "plan-"));
+  // stub installers: "bad" fails, everything else succeeds and is recorded
+  writeFileSync(join(dir, "omarchy-pkg-add"), `#!/bin/sh\nif [ "$1" = bad ]; then exit 1; fi\necho "$1" >> "${dir}/installed"\n`);
+  chmodSync(join(dir, "omarchy-pkg-add"), 0o755);
+  const script = planScript(installPlan({ packages: { native: ["one", "bad", "two"], aur: [] }, webapps: [], themes: [] }, { sources: { one: "repo", bad: "repo", two: "repo" } }));
+  const out = execFileSync("bash", ["-c", script], { input: "y\n\n", env: { PATH: `${dir}:/usr/bin:/bin` } }).toString();
+  assert.match(out, /Failed \(the rest were installed\): bad/);
+  assert.equal(execFileSync("cat", [join(dir, "installed")]).toString().trim(), "one\ntwo");
 });

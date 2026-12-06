@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.6
+
+- Install plan: one command per package, so one unavailable or conflicting package no longer fails the whole batch (it used to: `target not found` on a single package aborted all eight). Each package is routed by where THIS desktop can get it (repo, AUR, or neither, which is shown as skipped), and the terminal ends with a list of what failed.
+
 ## 0.8.5
 
 - The install terminal falls back to a detached direct launch when Hyprland is unavailable (0.8.4 only used Hyprland and broke environments without it).
