@@ -71,6 +71,7 @@ Item {
   readonly property var deleteTimer: deleteConfirmTimer
 
   property string view: "main"           // main | add | invite | join | rename
+  property bool showMore: false
   property string activeTab: "dashboard" // dashboard | compose | vault | sessions | parity | mesh | store
   property string localError: ""
   property string copiedKey: ""
@@ -641,15 +642,20 @@ Item {
               spacing: Style.space(4)
 
               Repeater {
-                model: [
-                  { id: "dashboard", icon: "󰕮", label: "Dashboard" },
-                  { id: "compose",   icon: "󰏫", label: "Compose Note" },
-                  { id: "vault",     icon: "󰌆", label: "Identity Vault (" + root.identities.length + ")" },
-                  { id: "sessions",  icon: "󰍹", label: "Sessions" },
-                  { id: "parity",    icon: "󰏗", label: "Parity, Pairing & Conflicts" },
-                  { id: "mesh",      icon: "󰒍", label: "Mesh & Relays" },
-                  { id: "store",     icon: "󰉋", label: "Shared Store" }
-                ]
+                model: {
+                  var items = [
+                    { id: "dashboard", icon: "󰕮", label: "Dashboard" },
+                    { id: "sessions",  icon: "󰍹", label: "Sessions" },
+                    { id: "parity",    icon: "󰏗", label: "Desktops" }
+                  ]
+                  if (root.showMore) items = items.concat([
+                    { id: "compose",   icon: "󰏫", label: "Compose Note" },
+                    { id: "vault",     icon: "󰌆", label: "Identity Vault (" + root.identities.length + ")" },
+                    { id: "mesh",      icon: "󰒍", label: "Mesh & Relays" },
+                    { id: "store",     icon: "󰉋", label: "Shared Store" }
+                  ])
+                  return items
+                }
 
                 delegate: Rectangle {
                   width: parent.width
@@ -709,6 +715,16 @@ Item {
                     }
                   }
                 }
+              }
+            }
+
+            Button {
+              text: root.showMore ? "Fewer" : "More"
+              bordered: true
+              foreground: root.muted
+              onClicked: {
+                root.showMore = !root.showMore
+                if (!root.showMore && ["compose", "vault", "mesh", "store"].indexOf(root.activeTab) >= 0) root.activeTab = "dashboard"
               }
             }
 

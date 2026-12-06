@@ -8,6 +8,7 @@ import qs.Ui
 Rectangle {
   id: tab
   property var root: null
+  property bool showAdvanced: false
 
   readonly property var parity: root && root.status && root.status.parity ? root.status.parity : []
   readonly property var conflicts: root && root.status && root.status.conflicts ? root.status.conflicts : []
@@ -119,6 +120,7 @@ Rectangle {
     }
 
     PlainText {
+      visible: tab.conflicts.length > 0
       text: "Config conflicts"
       color: root.fg
       font.family: Style.font.family
@@ -127,20 +129,13 @@ Rectangle {
     }
 
     PlainText {
+      visible: tab.conflicts.length > 0
       width: parent.width
       wrapMode: Text.WordWrap
       text: tab.conflictAi === "off"
         ? "Both desktops edited the same lines. Your file is kept until you choose. AI help is off (turn it on with: omarchy-nostr-sync dotfiles ai ask)."
         : "AI help is " + tab.conflictAi + ". It sends the file to your default agent's provider."
       color: root.muted
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-    }
-
-    PlainText {
-      visible: tab.conflicts.length === 0
-      text: "No conflicts."
-      color: root.faint
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
     }
@@ -218,88 +213,101 @@ Rectangle {
       }
     }
 
-    PlainText {
-      text: "Pairing"
-      color: root.fg
-      font.family: Style.font.family
-      font.pixelSize: Style.font.subtitle
-      font.bold: true
-    }
-
-    PlainText {
-      width: parent.width
-      wrapMode: Text.WordWrap
-      text: "Add another desktop by its npub (run `omarchy-nostr-sync pair` there). The group key is sent to it, encrypted to that npub. This desktop's npub:"
-      color: root.muted
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-    }
-
-    PlainText {
-      width: parent.width
-      wrapMode: Text.WrapAnywhere
-      text: tab.pairing ? tab.pairing.npub : ""
-      color: root.cyan
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-    }
-
-    TextField {
-      id: npubField
-      width: parent.width
-      placeholderText: "npub of the desktop to add"
-    }
-
     Button {
-      text: "Add desktop"
+      text: tab.showAdvanced ? "Hide advanced" : "Advanced: pairing & access"
       bordered: true
-      foreground: root.emerald
-      enabled: npubField.text.indexOf("npub1") === 0
-      onClicked: { root.request("pair.add", { npub: npubField.text.trim() }); npubField.text = "" }
+      foreground: root.muted
+      onClicked: tab.showAdvanced = !tab.showAdvanced
     }
 
-    Repeater {
-      model: tab.pairing ? tab.pairing.devices : []
-      delegate: Rectangle {
-        width: col.width
-        height: Style.space(48)
-        radius: Style.space(8)
-        color: root.bgBase
-        border.width: 1
-        border.color: root.borderSubtle
-        Row {
-          anchors.fill: parent
-          anchors.margins: Style.space(8)
-          spacing: Style.space(8)
-          PlainText {
-            width: parent.width - revokeButton.width - Style.space(8)
-            anchors.verticalCenter: parent.verticalCenter
-            elide: Text.ElideMiddle
-            text: modelData.name + " · " + modelData.npub
-            color: root.fg
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+    Column {
+      width: parent.width
+      spacing: Style.space(12)
+      visible: tab.showAdvanced
+
+      PlainText {
+        text: "Pairing"
+        color: root.fg
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+      }
+
+      PlainText {
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: "Add another desktop by its npub (run `omarchy-nostr-sync pair` there). The group key is sent to it, encrypted to that npub. This desktop's npub:"
+        color: root.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      PlainText {
+        width: parent.width
+        wrapMode: Text.WrapAnywhere
+        text: tab.pairing ? tab.pairing.npub : ""
+        color: root.cyan
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      TextField {
+        id: npubField
+        width: parent.width
+        placeholderText: "npub of the desktop to add"
+      }
+
+      Button {
+        text: "Add desktop"
+        bordered: true
+        foreground: root.emerald
+        enabled: npubField.text.indexOf("npub1") === 0
+        onClicked: { root.request("pair.add", { npub: npubField.text.trim() }); npubField.text = "" }
+      }
+
+      Repeater {
+        model: tab.pairing ? tab.pairing.devices : []
+        delegate: Rectangle {
+          width: col.width
+          height: Style.space(48)
+          radius: Style.space(8)
+          color: root.bgBase
+          border.width: 1
+          border.color: root.borderSubtle
+          Row {
+            anchors.fill: parent
+            anchors.margins: Style.space(8)
+            spacing: Style.space(8)
+            PlainText {
+              width: parent.width - revokeButton.width - Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              elide: Text.ElideMiddle
+              text: modelData.name + " · " + modelData.npub
+              color: root.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+            Button { id: revokeButton; text: "Revoke"; bordered: true; foreground: root.amber; anchors.verticalCenter: parent.verticalCenter
+              onClicked: root.request("pair.revoke", { npub: modelData.npub }) }
           }
-          Button { id: revokeButton; text: "Revoke"; bordered: true; foreground: root.amber; anchors.verticalCenter: parent.verticalCenter
-            onClicked: root.request("pair.revoke", { npub: modelData.npub }) }
         }
       }
-    }
 
-    PlainText {
-      width: parent.width
-      wrapMode: Text.WordWrap
-      text: "Revoke stops a desktop using the relay, but it keeps the key it already has. After revoking, rotate the key: a new group key goes only to desktops still paired. " + (tab.pairing && tab.pairing.enforce ? "Relay access is restricted to paired desktops." : "Relay access is not yet restricted to paired desktops (rotating turns that on).")
-      color: root.muted
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-    }
+      PlainText {
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: "Revoke stops a desktop using the relay, but it keeps the key it already has. After revoking, rotate the key: a new group key goes only to desktops still paired. " + (tab.pairing && tab.pairing.enforce ? "Relay access is restricted to paired desktops." : "Relay access is not yet restricted to paired desktops (rotating turns that on).")
+        color: root.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
 
-    Button {
-      text: "Rotate group key"
-      bordered: true
-      foreground: root.violet
-      onClicked: root.request("pair.rotate")
+      Button {
+        text: "Rotate group key"
+        bordered: true
+        foreground: root.violet
+        onClicked: root.request("pair.rotate")
+      }
     }
 
     PlainText {
