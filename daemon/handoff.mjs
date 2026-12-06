@@ -31,7 +31,9 @@ export async function captureGitHandoff(repoPath, note = "") {
   const root = (await git(repoPath, ["rev-parse", "--show-toplevel"])).trim();
   const branch = (await git(root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   const head = (await git(root, ["rev-parse", "--short", "HEAD"]).catch(() => "")).trim();
-  const patch = await git(root, ["diff", "HEAD"]).catch(() => git(root, ["diff"]));
+  const headFull = (await git(root, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+  // --binary keeps binary file changes; without it git emits "Binary files differ" and apply fails.
+  const patch = await git(root, ["diff", "--binary", "HEAD"]).catch(() => git(root, ["diff", "--binary"]));
 
   const untrackedOut = await git(root, ["ls-files", "--others", "--exclude-standard"]);
   const untrackedNames = untrackedOut.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -57,6 +59,7 @@ export async function captureGitHandoff(repoPath, note = "") {
     repoName: basename(root),
     branch,
     head,
+    headFull,
     note: String(note || "").slice(0, 240),
     patch,
     untracked,
@@ -92,12 +95,31 @@ export async function applyGitHandoff(repoPath, gzipped, expectedDigest = "") {
     }
   }
 
+  // The patch is relative to the sender's HEAD; warn if this checkout is on a different commit.
+  const localHead = (await git(root, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+  const baseMismatch = !!(bundle.headFull && localHead && bundle.headFull !== localHead);
+  let usedThreeWay = false;
+
   if (bundle.patch) {
     const patchFile = join(tmpdir(), `nostr-sync-handoff-${process.pid}-${Date.now()}.patch`);
     await writeFile(patchFile, bundle.patch, { mode: 0o600 });
     try {
-      await git(root, ["apply", "--check", patchFile]);
-      await git(root, ["apply", patchFile]);
+      try {
+        await git(root, ["apply", "--check", "--binary", patchFile]);
+        await git(root, ["apply", "--binary", patchFile]);
+      } catch (error) {
+        // Fall back to a 3-way merge, which tolerates a drifted base when blobs are available locally.
+        try {
+          await git(root, ["apply", "--3way", "--binary", patchFile]);
+          usedThreeWay = true;
+        } catch {
+          return {
+            ok: false,
+            error: `Patch does not apply${baseMismatch ? ` (sender was on ${bundle.head}; this checkout is on ${localHead.slice(0, 7)})` : ""}: ${error.message}`,
+            baseMismatch,
+          };
+        }
+      }
     } finally {
       await unlink(patchFile).catch(() => {});
     }
@@ -115,5 +137,7 @@ export async function applyGitHandoff(repoPath, gzipped, expectedDigest = "") {
     branch: bundle.branch,
     untrackedApplied: untracked.length,
     patchApplied: !!bundle.patch,
+    baseMismatch,
+    usedThreeWay,
   };
 }
