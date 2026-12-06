@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "lostcause.nostr-sync",
   "name": "Nostr Sync",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "author": "lostcause",
   "license": "MIT",
   "description": "Link Omarchy desktops over a private LAN Nostr relay: encrypted identity vault, look & feel, agent identities, and a shared key/value store.",

@@ -8,11 +8,11 @@
 
 import net from "node:net";
 import { unlink, chmod, stat, rename, appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, basename } from "node:path";
 import { networkInterfaces, hostname } from "node:os";
 
 import { loadConfig, writeJson, paths as dataPaths, socketPath, normalizeDeviceName, findIdentity, publicIdentity } from "./state.mjs";
-import { decodeNsec, encodeNsec, encodeNpub, getPublicKey } from "./nostr.mjs";
+import { decodeNsec, encodeNsec, encodeNpub, getPublicKey, finalizeEvent } from "./nostr.mjs";
 import { Relay } from "./relay.mjs";
 import {
   BlossomStore,
@@ -24,7 +24,7 @@ import {
   mimeForPath,
   MAX_BLOB_BYTES,
 } from "./blossom.mjs";
-import { createWebSocketServer } from "./ws.mjs";
+import { createWebSocketServer, connectWebSocket } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
@@ -49,6 +49,61 @@ let relayStartedAt = 0;
 let applyModeTimer = null;
 const deadRemotes = new Map(); // "host:port" -> expiresAtMs
 const DEAD_REMOTE_TTL_MS = 20_000;
+const recentActivity = [];
+const MAX_RECENT_ACTIVITY = 12;
+
+function recordActivity(type, title, detail = "") {
+  recentActivity.unshift({
+    type: String(type || "sync"),
+    title: String(title || "").slice(0, 80),
+    detail: String(detail || "").slice(0, 120),
+    at: Date.now(),
+  });
+  if (recentActivity.length > MAX_RECENT_ACTIVITY) recentActivity.length = MAX_RECENT_ACTIVITY;
+}
+
+async function publishEventToRelay(url, signedEvent, timeoutMs = 4000) {
+  let conn = null;
+  try {
+    conn = await connectWebSocket(url, { timeoutMs });
+    return await new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve({ url, ok: true, note: "sent" });
+      }, Math.min(timeoutMs, 1800));
+      conn.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (Array.isArray(msg) && msg[0] === "OK" && msg[1] === signedEvent.id) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ url, ok: msg[2] === true, error: msg[2] === true ? "" : String(msg[3] || "rejected") });
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      });
+      conn.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ url, ok: false, error: err.message });
+      });
+      conn.send(JSON.stringify(["EVENT", signedEvent]));
+    });
+  } catch (error) {
+    return { url, ok: false, error: error.message };
+  } finally {
+    try {
+      if (conn) conn.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
 
 function log(message) {
   const line = `[${new Date().toISOString()}] ${message}`;
@@ -157,6 +212,7 @@ function statusSnapshot() {
     promptAndEditor: config.dotfiles?.promptAndEditor !== false,
     lastAppliedAt: config.dotfiles?.lastAppliedAt || 0,
   };
+  snapshot.recentActivity = recentActivity.slice(0, 8);
   return snapshot;
 }
 
@@ -408,6 +464,7 @@ async function handleCommand(command) {
           engine.pollAiConfigs();
           engine.pollLook();
         }
+        recordActivity("sync", "Relays synced", "NIP-44 state refreshed");
         return { id, ok: true };
       }
       case "join": {
@@ -614,6 +671,104 @@ async function handleCommand(command) {
         const repoPath = String(command.repoPath || process.cwd());
         const result = await engine.pullHandoff(String(command.handoffId || ""), repoPath);
         return { id, ...result };
+      }
+      case "note.publish": {
+        const targetPubkey = String(command.pubkey || config.defaultIdentity || "").trim();
+        const identity = findIdentity(config, targetPubkey);
+        if (!identity) return { id, ok: false, error: "Selected signer not found in vault." };
+
+        const rawContent = String(command.content || "").trim().slice(0, 16000);
+        const inputAttachments = Array.isArray(command.attachments) ? command.attachments.slice(0, 8) : [];
+        if (!rawContent && inputAttachments.length === 0) {
+          return { id, ok: false, error: "Note content or an attachment is required." };
+        }
+
+        const eventTags = [];
+        const inputTags = Array.isArray(command.tags) ? command.tags.slice(0, 16) : [];
+        for (const tag of inputTags) {
+          const clean = String(tag || "").trim().replace(/^#+/, "").slice(0, 64);
+          if (clean) eventTags.push(["t", clean]);
+        }
+
+        const uploadedAttachments = [];
+        const attachmentLines = [];
+        const baseUrl = engine.blossomBaseUrl() || (relayHandle && blossom && blossom.enabled ? `http://${lanAddress()}:${config.relay.port}` : "");
+        for (const item of inputAttachments) {
+          if (!item || typeof item !== "object") continue;
+          const filePath = String(item.path || "").trim();
+          if (filePath) {
+            const raw = await readFile(filePath);
+            if (raw.length > MAX_BLOB_BYTES) {
+              return { id, ok: false, error: `${basename(filePath)} exceeds 64 MiB Blossom limit.` };
+            }
+            const mime = String(item.mime || mimeForPath(filePath, "application/octet-stream"));
+            const name = basename(filePath);
+            let sha256Hex = "";
+            if (blossom && config.sync.blossom) {
+              const stored = await blossom.putBuffer(raw, { type: mime, pubkey: identity.pubkey });
+              sha256Hex = stored.sha256;
+              const isRemoteHost = !engine.autoHosting && config.relay.mode !== "host" && baseUrl;
+              if (isRemoteHost) {
+                await uploadBlob({
+                  baseUrl,
+                  buffer: raw,
+                  mime,
+                  secret: identity.nsec,
+                }).catch((error) => log(`note.publish remote blob skipped: ${error.message}`));
+              }
+            }
+            const blobUrl = baseUrl && sha256Hex ? `${baseUrl}/${sha256Hex}` : (sha256Hex ? `blossom:${sha256Hex}` : name);
+            if (sha256Hex) {
+              eventTags.push(["imeta", `url ${blobUrl}`, `m ${mime}`, `x ${sha256Hex}`, `size ${raw.length}`]);
+            }
+            uploadedAttachments.push({ name, mime, size: raw.length, sha256: sha256Hex, url: blobUrl });
+            attachmentLines.push(blobUrl);
+          } else if (item.sha256) {
+            const sha256Hex = String(item.sha256).trim();
+            const mime = String(item.mime || "application/octet-stream");
+            const blobUrl = String(item.url || (baseUrl ? `${baseUrl}/${sha256Hex}` : `blossom:${sha256Hex}`));
+            eventTags.push(["imeta", `url ${blobUrl}`, `m ${mime}`, `x ${sha256Hex}`]);
+            uploadedAttachments.push({ name: String(item.name || sha256Hex.slice(0, 12)), mime, sha256: sha256Hex, url: blobUrl });
+            attachmentLines.push(blobUrl);
+          }
+        }
+
+        const finalContent = [rawContent, ...attachmentLines].filter(Boolean).join("\n\n");
+        const signedEvent = finalizeEvent({
+          kind: 1,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: eventTags,
+          content: finalContent,
+        }, identity.nsec);
+
+        const requestedRelays = Array.isArray(command.relays) ? command.relays : ["lan"];
+        const results = [];
+        for (const entry of requestedRelays) {
+          const target = String(entry || "").trim();
+          if (!target) continue;
+          if (target === "lan") {
+            const lanUrl = relayHandle
+              ? `ws://127.0.0.1:${config.relay.port}`
+              : (engine.relayUrl() || "");
+            if (lanUrl) results.push(await publishEventToRelay(lanUrl, signedEvent));
+          } else if (target.startsWith("ws://") || target.startsWith("wss://")) {
+            results.push(await publishEventToRelay(target, signedEvent));
+          }
+        }
+
+        recordActivity("note", `Signed note · ${identity.label || "Signer"}`, rawContent.slice(0, 64));
+        broadcastStatus();
+        return {
+          id,
+          ok: true,
+          data: {
+            eventId: signedEvent.id,
+            pubkey: signedEvent.pubkey,
+            npub: encodeNpub(signedEvent.pubkey),
+            attachments: uploadedAttachments,
+            relays: results,
+          },
+        };
       }
       case "shutdown":
         setTimeout(shutdown, 10);

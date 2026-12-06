@@ -19,6 +19,7 @@ BarWidget {
   property bool daemonUp: false
   property string actionError: ""
   property var inviteInfo: null
+  property var publishInfo: null
   property bool popupOpen: false
   property int sequence: 0
   property double lastMessageAt: 0
@@ -71,6 +72,7 @@ BarWidget {
 
     root.actionError = ""
     if (message.nsec && message.npub) root.inviteInfo = message
+    if (message.data && typeof message.data === "object" && message.data.eventId) root.publishInfo = message.data
     if (message.data && typeof message.data === "object" && message.data.identities) root.status = message.data
   }
 
@@ -132,6 +134,7 @@ BarWidget {
       popup.status = Qt.binding(function() { return root.status })
       popup.actionError = Qt.binding(function() { return root.actionError })
       popup.inviteInfo = Qt.binding(function() { return root.inviteInfo })
+      popup.publishInfo = Qt.binding(function() { return root.publishInfo })
       popup.open = Qt.binding(function() { return root.popupOpen })
       // The bar is injected after the loader's first pass on some monitors.
       Qt.callLater(function() {

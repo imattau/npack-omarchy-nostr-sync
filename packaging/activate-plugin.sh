@@ -40,4 +40,9 @@ trap - EXIT
 
 omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 omarchy plugin enable "$plugin_id" --section right
+if omarchy-shell shell ping >/dev/null 2>&1; then
+  if ! omarchy restart shell >/dev/null 2>&1; then
+    echo "npack-omarchy-nostr-sync: could not restart Omarchy shell automatically; run 'omarchy restart shell' when ready." >&2
+  fi
+fi
 echo "Activated $plugin_id."

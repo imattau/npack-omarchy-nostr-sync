@@ -1,16 +1,14 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// The card behind the bar icon.
-//
-// Main view uses a unified hero header, segmented tab bar (Overview, Sharing,
-// Vault), and a sticky sync footer so the card stays compact and scannable.
-// Anything that needs typing or key inspection happens in a focused subview
-// with a back button.
+// Dashboard popup behind the bar icon.
+// Split-pane layout (left navigation rail + top account hero + two-column
+// composer & mesh status workspace) styled with the dark-glass obsidian theme.
 Item {
   id: root
 
@@ -20,22 +18,25 @@ Item {
   property bool open: false
   property var actionError: ""
   property var inviteInfo: null
+  property var publishInfo: null
 
   signal send(var payload)
   signal copy(string text)
   signal closed()
 
+  // ----------------------------------------------------------- status slices
   readonly property var relay: status && status.relay ? status.relay : ({})
   readonly property var sync: status && status.sync ? status.sync : ({})
   readonly property var blossom: status && status.blossom ? status.blossom : ({})
   readonly property var drops: status && status.drops ? status.drops : []
-  readonly property var notify: status && status.notify ? status.notify : ({})
   readonly property var identities: status && status.identities ? status.identities : []
   readonly property var discovered: relay && relay.discovered ? relay.discovered : []
   readonly property var peerList: status && status.peers && status.peers.list ? status.peers.list : []
   readonly property int peersOnline: status && status.peers ? Number(status.peers.online) || 0 : 0
   readonly property int relayClients: Number(relay.clients) || 0
   readonly property var space: status && status.space ? status.space : ({})
+  readonly property var recentActivity: status && status.recentActivity ? status.recentActivity : []
+  readonly property var storeEntries: status && status.store ? status.store : ({})
 
   readonly property bool autoMode: relay.mode === "auto"
   readonly property bool joining: relay.mode === "join"
@@ -45,24 +46,46 @@ Item {
   readonly property bool synced: sync.synced === true
   readonly property bool discoveryVisible: joining || autoMode
 
-  readonly property color fg: Commons.Color.popups.text
-  readonly property color muted: Commons.Util.alpha(fg, 0.72)
-  readonly property color faint: Commons.Util.alpha(fg, 0.50)
-  readonly property color accent: Commons.Color.accent
-  readonly property color urgent: Commons.Color.urgent
-  readonly property color surface: Commons.Util.alpha(fg, 0.045)
-  readonly property color surfaceStrong: Commons.Util.alpha(fg, 0.09)
-  readonly property color hairline: Commons.Util.alpha(fg, 0.10)
-  readonly property int pad: Style.space(12)
-  readonly property int gap: Style.space(10)
+  // ------------------------------------------------ dashboard-1 dark-glass theme
+  readonly property color bgBase: "#0D1117"
+  readonly property color bgSidebar: "#0B0F14"
+  readonly property color bgCard: "#161B22"
+  readonly property color bgElevated: "#1C222B"
+  readonly property color borderSubtle: "#30363D"
+  readonly property color fg: "#F0F6FC"
+  readonly property color muted: "#8B949E"
+  readonly property color faint: "#6E7681"
+  readonly property color cyan: "#38BDF8"
+  readonly property color violet: "#A855F7"
+  readonly property color emerald: "#22C55E"
+  readonly property color amber: "#F59E0B"
+  readonly property color urgent: "#F85149"
 
-  property string view: "main"
-  property string activeTab: "overview"
+  readonly property int pad: Style.space(14)
+  readonly property int gap: Style.space(12)
+
+  // ---------------------------------------------------------------- UI state
+  property string view: "main"           // main | add | invite | join | rename
+  property string activeTab: "dashboard" // dashboard | compose | vault | mesh | store
   property string localError: ""
   property string copiedKey: ""
   property string confirmDelete: ""
-  property bool revealSecret: false
+  property string revealedPubkey: ""
+  property string publishNotice: ""
 
+  // Composer state
+  property string composerPubkey: ""
+  property string noteDraft: ""
+  property string tagDraft: ""
+  property var noteTags: ["omarchy", "nostr"]
+  property var attachments: []           // [{ name, path, size }]
+  property string attachmentPathDraft: ""
+  property bool showAttachmentInput: false
+  property bool publishToLan: true
+  property string customRelayDraft: ""
+  property var extraRelays: []
+
+  // Subview form state
   property string generateLabel: ""
   property string importLabel: ""
   property string addNsec: ""
@@ -71,8 +94,24 @@ Item {
   property string selectedRelay: ""
   property string renameTarget: ""
   property string renameLabel: ""
+  property string portDraft: ""
   property string remoteUrlDraft: ""
   property string remoteBlossomDraft: ""
+  property string deviceNameDraft: ""
+  property string storeKeyDraft: ""
+  property string storeValDraft: ""
+
+  readonly property var activeSigner: {
+    var list = root.identities || []
+    if (list.length === 0) return null
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].pubkey === root.composerPubkey) return list[i]
+    }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].isDefault === true) return list[j]
+    }
+    return list[0]
+  }
 
   readonly property string errorText: String(
     root.actionError
@@ -85,48 +124,84 @@ Item {
   readonly property color statusColor: root.errorText !== ""
     ? root.urgent
     : root.synced
-      ? root.accent
+      ? root.emerald
       : root.connected
-        ? root.fg
-        : root.muted
+        ? root.cyan
+        : root.amber
 
-  readonly property string statusText: root.relayOff
-    ? strings.t("status.paused")
-    : root.synced
-      ? strings.t("status.synced")
-      : root.connected
-        ? strings.t("status.connected")
-        : root.discoveryVisible
-          ? strings.t("status.searching")
-          : strings.t("status.offline")
-
-  readonly property string roleDescription: root.relayOff
-    ? strings.t("relay.offDescription")
+  readonly property string relayStatusLabel: root.relayOff
+    ? "LAN Relay: Paused"
     : root.hosting
-      ? (root.autoMode
-          ? (root.relay.autoConnect ? strings.t("relay.autoHosting") : strings.t("relay.autoHostingOff"))
-          : strings.t("relay.hostDescription"))
+      ? (root.autoMode ? "LAN Relay: Auto-Host" : "LAN Relay: Hosting")
       : root.connected
-        ? strings.t("relay.joinedDescription")
-        : strings.t("relay.searchingDescription")
+        ? "LAN Relay: Joined"
+        : "LAN Relay: Searching"
 
   readonly property string relayAddress: root.hosting
-    ? (root.relay.lanUrl || "")
-    : (root.relay.url || "")
+    ? (root.relay.lanUrl || "ws://127.0.0.1:" + (root.relay.port || 7777))
+    : (root.relay.url || "Discovering on LAN...")
 
   readonly property string viewTitle: root.view === "add"
-    ? strings.t("identities.addTitle")
+    ? "Add Signer to Vault"
     : root.view === "invite"
-      ? strings.t("invite.title")
+      ? "Invite Another Desktop"
       : root.view === "join"
-        ? strings.t("join.title")
+        ? "Join a Sync Group"
         : root.view === "rename"
-          ? strings.t("identities.renameTitle")
+          ? "Rename Signer"
           : ""
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   function close() { root.closed() }
+
+  function request(name, extra) {
+    var payload = { cmd: String(name) }
+    if (extra) for (var key in extra) payload[key] = extra[key]
+    root.send(payload)
+  }
+
+  function copyWithFeedback(key, value) {
+    if (!value) return
+    root.copy(String(value))
+    root.copiedKey = key
+    copiedTimer.restart()
+  }
+
+  function openView(name) {
+    root.localError = ""
+    root.confirmDelete = ""
+    if (name === "add") {
+      root.addNsec = ""
+      root.generateLabel = ""
+      root.importLabel = ""
+    } else if (name === "join") {
+      root.joinNsec = ""
+      root.urlDraft = ""
+      root.selectedRelay = ""
+    } else if (name === "invite") {
+      root.request("invite")
+    }
+    root.view = name
+  }
+
+  function openRename(identity) {
+    root.renameTarget = String(identity.pubkey || "")
+    root.renameLabel = String(identity.label || "")
+    root.openView("rename")
+  }
+
+  function back() {
+    root.localError = ""
+    root.confirmDelete = ""
+    root.view = "main"
+  }
+
+  function shortNpub(npub) {
+    var s = String(npub || "")
+    if (s.length <= 20) return s
+    return s.slice(0, 11) + "..." + s.slice(-5)
+  }
 
   function formatBytes(bytes) {
     var n = Number(bytes) || 0
@@ -135,85 +210,105 @@ Item {
     return (n / (1024 * 1024)).toFixed(1) + " MB"
   }
 
-  function request(name, extra) {
-    var payload = { cmd: String(name) }
-    if (extra) for (var key in extra) payload[key] = extra[key]
-    root.send(payload)
-  }
-
-  function openView(name) {
-    root.localError = ""
-    root.revealSecret = false
-    root.confirmDelete = ""
-    if (name === "add") {
-      root.addNsec = ""
-      root.generateLabel = ""
-      root.importLabel = ""
-    }
-    if (name === "join") root.joinNsec = ""
-    root.view = name
-    if (name === "invite") root.request("invite")
-    if (name === "join") {
-      var current = String(root.relay.url || "")
-      if ((root.joining || root.autoMode) && current.indexOf("ws://") === 0
-          && current.indexOf("ws://127.0.0.1") !== 0
-          && current.indexOf("ws://localhost") !== 0) {
-        root.urlDraft = current
-      }
-      root.request("status")
-    }
-  }
-
-  function back() {
-    root.localError = ""
-    root.revealSecret = false
-    root.confirmDelete = ""
-    root.addNsec = ""
-    root.joinNsec = ""
-    root.view = "main"
-  }
-
-  function copyValue(label, value) {
-    if (!value) return
-    root.copy(String(value))
-    root.copiedKey = label
-    copiedTimer.restart()
-  }
-
-  function masked(value) {
-    if (!value) return "—"
-    if (root.revealSecret) return String(value)
-    return "nsec1" + "•".repeat(20)
-  }
-
   function relativeTime(timestamp) {
-    var seconds = Math.max(0, Math.round((Date.now() - Number(timestamp)) / 1000))
-    if (seconds < 90) return strings.t("connections.now")
+    var ts = Number(timestamp) || 0
+    if (!ts) return "Just now"
+    var seconds = Math.max(0, Math.round((Date.now() - ts) / 1000))
+    if (seconds < 60) return seconds + "s ago"
     var minutes = Math.round(seconds / 60)
-    if (minutes < 60) return strings.tn("connections.minutes", minutes).arg(Commons.I18n.formatNumber(minutes))
+    if (minutes < 60) return minutes + "m ago"
     var hours = Math.round(minutes / 60)
-    return strings.tn("connections.hours", hours).arg(Commons.I18n.formatNumber(hours))
+    return hours + "h ago"
   }
 
-  function lastSyncLabel() {
-    var value = Number(root.sync && root.sync.lastSyncAt)
-    if (!value) return strings.t("sync.never")
-    var locale = Qt.locale(Commons.I18n.formatLocale)
-    var when = new Date(value).toLocaleTimeString(locale, Locale.ShortFormat)
-    return strings.t("sync.last").arg(when)
+  function addTag() {
+    var clean = root.tagDraft.trim().replace(/^#+/, "")
+    if (!clean) return
+    var next = root.noteTags.slice()
+    if (next.indexOf(clean) === -1) next.push(clean)
+    root.noteTags = next
+    root.tagDraft = ""
+  }
+
+  function removeTag(tag) {
+    var next = []
+    for (var i = 0; i < root.noteTags.length; i++) {
+      if (root.noteTags[i] !== tag) next.push(root.noteTags[i])
+    }
+    root.noteTags = next
+  }
+
+  function addAttachmentPath(filePath) {
+    var p = String(filePath || "").trim()
+    if (!p) return
+    var parts = p.split("/")
+    var name = parts[parts.length - 1] || p
+    var next = root.attachments.slice()
+    for (var i = 0; i < next.length; i++) {
+      if (next[i].path === p) return
+    }
+    next.push({ name: name, path: p, kind: "local" })
+    root.attachments = next
+    root.attachmentPathDraft = ""
+    root.showAttachmentInput = false
+  }
+
+  function removeAttachment(index) {
+    var next = []
+    for (var i = 0; i < root.attachments.length; i++) {
+      if (i !== index) next.push(root.attachments[i])
+    }
+    root.attachments = next
+  }
+
+  function addExtraRelay() {
+    var u = root.customRelayDraft.trim()
+    if (!u || (u.indexOf("ws://") !== 0 && u.indexOf("wss://") !== 0)) {
+      root.localError = "Relay URL must start with ws:// or wss://"
+      return
+    }
+    root.localError = ""
+    var next = root.extraRelays.slice()
+    if (next.indexOf(u) === -1) next.push(u)
+    root.extraRelays = next
+    root.customRelayDraft = ""
+  }
+
+  function publishNote() {
+    root.localError = ""
+    var text = root.noteDraft.trim()
+    if (!text && root.attachments.length === 0) {
+      root.localError = "Write a note or attach a file before publishing."
+      return
+    }
+    var signer = root.activeSigner
+    if (!signer || !signer.pubkey) {
+      root.localError = "No signer available in your Identity Vault."
+      return
+    }
+    var targetRelays = []
+    if (root.publishToLan) targetRelays.push("lan")
+    for (var i = 0; i < root.extraRelays.length; i++) targetRelays.push(root.extraRelays[i])
+
+    root.request("note.publish", {
+      pubkey: signer.pubkey,
+      content: text,
+      tags: root.noteTags,
+      attachments: root.attachments,
+      relays: targetRelays
+    })
   }
 
   function submitGenerate() {
     root.request("identity.generate", { label: root.generateLabel.trim() })
     root.generateLabel = ""
-    root.addNsec = ""
     root.view = "main"
     root.activeTab = "vault"
   }
 
   function submitImport() {
     if (!root.addNsec.trim()) {
-      root.localError = strings.t("identities.missingKey")
+      root.localError = "Paste an nsec1... secret key to import."
       return
     }
     root.request("identity.import", { nsec: root.addNsec.trim(), label: root.importLabel.trim() })
@@ -232,38 +327,28 @@ Item {
     root.activeTab = "vault"
   }
 
-  function openRename(identity) {
-    root.renameTarget = String(identity.pubkey || "")
-    root.renameLabel = String(identity.label || "")
-    root.openView("rename")
-  }
-
   function submitJoin() {
     if (!root.joinNsec.trim()) {
-      root.localError = strings.t("identities.missingKey")
+      root.localError = "Paste the sync nsec from your host desktop."
       return
     }
     var url = root.selectedRelay || root.urlDraft.trim()
     root.request("join", { nsec: root.joinNsec.trim(), url: url })
     root.joinNsec = ""
     root.view = "main"
-    root.activeTab = "overview"
+    root.activeTab = "dashboard"
   }
 
-  function submitUrl() {
-    var url = root.urlDraft.trim()
-    if (!url) return
-    root.request("relay.set", { mode: "join", url: url })
-    root.request("sync.now")
+  onPublishInfoChanged: {
+    if (!root.publishInfo || !root.publishInfo.eventId) return
+    root.noteDraft = ""
+    root.attachments = []
+    root.publishNotice = "Published (" + String(root.publishInfo.eventId).slice(0, 10) + "...)"
+    publishNoticeTimer.restart()
   }
 
-  function useDiscovered(entry) {
-    var url = "ws://" + entry.address + ":" + entry.port
-    root.selectedRelay = url
-    root.urlDraft = url
-    root.request("relay.set", { mode: "join", url: url })
-    root.request("sync.now")
-  }
+  onActiveTabChanged: if (mainFlick) mainFlick.contentY = 0
+  onViewChanged: if (mainFlick) mainFlick.contentY = 0
 
   Component.onCompleted: request("status")
 
@@ -275,1915 +360,1912 @@ Item {
   }
 
   Timer {
+    id: publishNoticeTimer
+    interval: 4000
+    repeat: false
+    onTriggered: root.publishNotice = ""
+  }
+
+  Timer {
     id: deleteConfirmTimer
     interval: 3200
     repeat: false
     onTriggered: root.confirmDelete = ""
   }
 
-  onActiveTabChanged: flick.contentY = 0
-  onViewChanged: flick.contentY = 0
+  Process {
+    id: filePicker
+    running: false
+    command: ["/bin/sh", "-c", "zenity --file-selection --title='Attach Media or File' 2>/dev/null || kdialog --getopenfilename 2>/dev/null"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var picked = String(line || "").trim()
+        if (picked !== "") root.addAttachmentPath(picked)
+      }
+    }
+    onExited: function(code) {
+      if (code !== 0 && root.attachments.length === 0) {
+        root.showAttachmentInput = true
+      }
+    }
+  }
 
+  // ----------------------------------------------------------------- UI Shell
   PopupCard {
     id: popup
     anchorItem: root.anchorItem
     bar: root.bar
     owner: root
     open: root.open
-    contentWidth: popup.fittedContentWidth(Style.space(460))
-    contentHeight: popup.fittedContentHeight(
-      body.implicitHeight + (root.view === "main" ? footerRow.implicitHeight + root.gap + Style.space(6) : 0),
-      Style.space(760))
+    contentWidth: popup.fittedContentWidth(Style.space(980))
+    contentHeight: popup.fittedContentHeight(Style.space(660), Style.space(760))
 
-    Flickable {
-      id: flick
-      width: parent.width
-      height: Math.max(0, parent.height - (root.view === "main" ? footerRow.implicitHeight + root.gap + Style.space(6) : 0))
-      contentWidth: width
-      contentHeight: body.implicitHeight
-      flickableDirection: Flickable.VerticalFlick
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: root.bgBase
+      border.width: 1
+      border.color: root.borderSubtle
       clip: true
-      boundsBehavior: Flickable.StopAtBounds
-      Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
 
-      WheelHandler {
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: (event) => {
-          var maxY = Math.max(0, flick.contentHeight - flick.height)
-          if (maxY <= 0) return
-          var delta = event.pixelDelta.y !== 0 ? event.pixelDelta.y : (event.angleDelta.y * 0.5)
-          flick.contentY = Math.max(0, Math.min(maxY, flick.contentY - delta))
-          event.accepted = true
-        }
-      }
+      Row {
+        anchors.fill: parent
+        spacing: 0
 
-      Column {
-        id: body
-        width: flick.width
-        spacing: root.gap
+        // ====================================================== LEFT SIDEBAR
+        Rectangle {
+          id: sidebar
+          width: Style.space(220)
+          height: parent.height
+          color: root.bgSidebar
 
-        // ======================================================== hero header
-        Item {
-          width: parent.width
-          height: root.view === "main" ? heroRow.implicitHeight : subviewHeader.implicitHeight
+          // Right hairline divider
+          Rectangle {
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 1
+            color: root.borderSubtle
+          }
 
-          // Main hero header
-          Row {
-            id: heroRow
-            visible: root.view === "main"
-            width: parent.width
-            spacing: Style.space(10)
+          Column {
+            anchors.fill: parent
+            anchors.margins: Style.space(14)
+            spacing: Style.space(12)
 
-            Rectangle {
-              id: heroBadge
-              width: Style.space(38)
-              height: width
-              radius: Style.cornerRadius
-              color: Commons.Util.alpha(root.statusColor, 0.14)
-              border.width: 1
-              border.color: Commons.Util.alpha(root.statusColor, 0.28)
-              anchors.verticalCenter: parent.verticalCenter
+            // App Brand Header
+            Row {
+              width: parent.width
+              spacing: Style.space(10)
+
+              Rectangle {
+                width: Style.space(32)
+                height: Style.space(32)
+                radius: Style.space(8)
+                gradient: Gradient {
+                  orientation: Gradient.Horizontal
+                  GradientStop { position: 0.0; color: root.violet }
+                  GradientStop { position: 1.0; color: root.cyan }
+                }
+                anchors.verticalCenter: parent.verticalCenter
+
+                PlainText {
+                  anchors.centerIn: parent
+                  text: "󰓦"
+                  color: "#FFFFFF"
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.heading
+                }
+              }
 
               PlainText {
-                anchors.centerIn: parent
-                text: root.errorText !== "" ? "󰀦" : "󰓦"
-                color: root.statusColor
+                text: "Nostr Sync"
+                color: root.fg
                 font.family: Style.font.family
-                font.pixelSize: Style.font.heading
+                font.pixelSize: Style.font.title
+                font.bold: true
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            // Active Signer Quick-Switcher Pill
+            Rectangle {
+              width: parent.width
+              height: Style.space(38)
+              radius: Style.space(8)
+              color: root.bgCard
+              border.width: 1
+              border.color: root.borderSubtle
+
+              Row {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                spacing: Style.space(6)
+
+                Rectangle {
+                  width: Style.space(8)
+                  height: Style.space(8)
+                  radius: Style.space(4)
+                  color: root.cyan
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                PlainText {
+                  width: parent.width - Style.space(28)
+                  text: root.activeSigner
+                    ? ((root.activeSigner.label || "Signer") + " · " + root.shortNpub(root.activeSigner.npub).slice(0, 10))
+                    : "No signer"
+                  color: root.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  elide: Text.ElideRight
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                PlainText {
+                  text: "▾"
+                  color: root.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.view = "main"
+                  root.activeTab = "vault"
+                }
+              }
+            }
+
+            // Navigation Menu
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              Repeater {
+                model: [
+                  { id: "dashboard", icon: "󰕮", label: "Dashboard" },
+                  { id: "compose",   icon: "󰏫", label: "Compose Note" },
+                  { id: "vault",     icon: "󰌆", label: "Identity Vault (" + root.identities.length + ")" },
+                  { id: "mesh",      icon: "󰒍", label: "Mesh & Relays" },
+                  { id: "store",     icon: "󰉋", label: "Shared Store" }
+                ]
+
+                delegate: Rectangle {
+                  width: parent.width
+                  height: Style.space(36)
+                  radius: Style.space(8)
+                  color: (root.view === "main" && root.activeTab === modelData.id)
+                    ? root.bgElevated
+                    : (navMouse.containsMouse ? Commons.Util.alpha(root.fg, 0.04) : "transparent")
+                  border.width: (root.view === "main" && root.activeTab === modelData.id) ? 1 : 0
+                  border.color: root.borderSubtle
+
+                  // Left cyan accent bar on active item
+                  Rectangle {
+                    visible: root.view === "main" && root.activeTab === modelData.id
+                    width: Style.space(3)
+                    height: Style.space(18)
+                    radius: Style.space(2)
+                    color: root.cyan
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(12)
+                    anchors.rightMargin: Style.space(10)
+                    spacing: Style.space(10)
+
+                    PlainText {
+                      text: modelData.icon
+                      color: (root.view === "main" && root.activeTab === modelData.id) ? root.cyan : root.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    PlainText {
+                      text: modelData.label
+                      color: (root.view === "main" && root.activeTab === modelData.id) ? root.fg : root.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                      font.bold: root.view === "main" && root.activeTab === modelData.id
+                      elide: Text.ElideRight
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                  }
+
+                  MouseArea {
+                    id: navMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      root.view = "main"
+                      root.activeTab = modelData.id
+                    }
+                  }
+                }
+              }
+            }
+
+            // Spacer to push LAN relay widget to bottom
+            Item {
+              width: parent.width
+              height: Math.max(Style.space(8), sidebar.height - Style.space(350))
+            }
+
+            // Bottom LAN Relay Status Widget
+            Rectangle {
+              width: parent.width
+              height: Style.space(58)
+              radius: Style.space(8)
+              color: root.bgCard
+              border.width: 1
+              border.color: root.borderSubtle
+
+              Column {
+                anchors.fill: parent
+                anchors.margins: Style.space(10)
+                spacing: Style.space(4)
+
+                Row {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  Rectangle {
+                    width: Style.space(8)
+                    height: Style.space(8)
+                    radius: Style.space(4)
+                    color: root.statusColor
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  PlainText {
+                    text: root.relayStatusLabel
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+
+                PlainText {
+                  width: parent.width
+                  text: root.copiedKey === "relayUrl" ? "Copied relay URL!" : root.relayAddress
+                  color: root.copiedKey === "relayUrl" ? root.cyan : root.muted
+                  font.family: Style.font.monospace || Style.font.family
+                  font.pixelSize: Style.font.caption - 1
+                  elide: Text.ElideRight
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.copyWithFeedback("relayUrl", root.relayAddress)
+              }
+            }
+          }
+        }
+
+        // ==================================================== MAIN WORKSPACE
+        Item {
+          width: parent.width - sidebar.width
+          height: parent.height
+
+          Flickable {
+            id: mainFlick
+            anchors.fill: parent
+            anchors.margins: Style.space(16)
+            contentWidth: width
+            contentHeight: mainCol.implicitHeight
+            flickableDirection: Flickable.VerticalFlick
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+
+            WheelHandler {
+              acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+              onWheel: (event) => {
+                var maxY = Math.max(0, mainFlick.contentHeight - mainFlick.height)
+                if (maxY <= 0) return
+                var delta = event.pixelDelta.y !== 0 ? event.pixelDelta.y : (event.angleDelta.y * 0.5)
+                mainFlick.contentY = Math.max(0, Math.min(maxY, mainFlick.contentY - delta))
+                event.accepted = true
               }
             }
 
             Column {
-              width: Math.max(0, parent.width - heroBadge.width - headerSyncBtn.width - Style.space(20))
-              spacing: Style.space(2)
-              anchors.verticalCenter: parent.verticalCenter
+              id: mainCol
+              width: mainFlick.width
+              spacing: root.gap
 
-              Row {
+              // ------------------------------------------------ Error Banner
+              Rectangle {
+                visible: root.errorText !== ""
                 width: parent.width
-                spacing: Style.space(8)
+                height: errorRow.implicitHeight + Style.space(14)
+                radius: Style.space(8)
+                color: Commons.Util.alpha(root.urgent, 0.14)
+                border.width: 1
+                border.color: Commons.Util.alpha(root.urgent, 0.45)
+
+                Row {
+                  id: errorRow
+                  anchors.fill: parent
+                  anchors.margins: Style.space(10)
+                  spacing: Style.space(8)
+
+                  PlainText {
+                    text: "󰀦"
+                    color: root.urgent
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  PlainText {
+                    width: parent.width - Style.space(52)
+                    text: root.errorText
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.Wrap
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  PlainText {
+                    text: "✕"
+                    color: root.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    anchors.verticalCenter: parent.verticalCenter
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.localError = ""
+                    }
+                  }
+                }
+              }
+
+              // ---------------------------------------------- Subview Header
+              Row {
+                visible: root.view !== "main"
+                width: parent.width
+                spacing: Style.space(10)
+
+                Rectangle {
+                  width: Style.space(32)
+                  height: Style.space(32)
+                  radius: Style.space(8)
+                  color: root.bgCard
+                  border.width: 1
+                  border.color: root.borderSubtle
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  PlainText {
+                    anchors.centerIn: parent
+                    text: "←"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.back()
+                  }
+                }
 
                 PlainText {
-                  text: strings.t("title")
+                  text: root.viewTitle
                   color: root.fg
                   font.family: Style.font.family
                   font.pixelSize: Style.font.title
                   font.bold: true
                   anchors.verticalCenter: parent.verticalCenter
                 }
+              }
 
+              // ===================================== HERO ACCOUNT BANNER CARD
+              Rectangle {
+                visible: root.view === "main"
+                width: parent.width
+                height: heroContent.implicitHeight + Style.space(22)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+                clip: true
+
+                // Subtle top gradient accent bar (dashboard-1 cyan/violet)
                 Rectangle {
-                  id: statusPill
-                  width: statusPillRow.implicitWidth + Style.space(12)
-                  height: statusPillRow.implicitHeight + Style.space(4)
-                  radius: height / 2
-                  color: Commons.Util.alpha(root.statusColor, 0.14)
-                  border.width: 1
-                  border.color: Commons.Util.alpha(root.statusColor, 0.25)
-                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.top: parent.top
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  height: Style.space(5)
+                  gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: root.violet }
+                    GradientStop { position: 1.0; color: root.cyan }
+                  }
+                }
 
-                  Row {
-                    id: statusPillRow
-                    anchors.centerIn: parent
-                    spacing: Style.space(5)
+                Row {
+                  id: heroContent
+                  anchors.fill: parent
+                  anchors.topMargin: Style.space(14)
+                  anchors.bottomMargin: Style.space(12)
+                  anchors.leftMargin: Style.space(16)
+                  anchors.rightMargin: Style.space(16)
+                  spacing: Style.space(14)
 
-                    Rectangle {
-                      width: Style.space(6)
-                      height: width
-                      radius: width / 2
-                      color: root.statusColor
-                      anchors.verticalCenter: parent.verticalCenter
-                    }
+                  // Circular Nostr Account Avatar
+                  Rectangle {
+                    width: Style.space(54)
+                    height: Style.space(54)
+                    radius: Style.space(27)
+                    color: root.bgElevated
+                    border.width: 2
+                    border.color: root.cyan
+                    anchors.verticalCenter: parent.verticalCenter
 
                     PlainText {
-                      text: root.statusText
-                      color: root.statusColor
+                      anchors.centerIn: parent
+                      text: root.activeSigner && root.activeSigner.label
+                        ? String(root.activeSigner.label).slice(0, 2).toUpperCase()
+                        : "NS"
+                      color: root.fg
                       font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
+                      font.pixelSize: Style.font.heading
                       font.bold: true
                     }
                   }
-                }
-              }
 
-              PlainText {
-                width: parent.width
-                text: {
-                  var device = root.status && root.status.deviceName ? String(root.status.deviceName) : ""
-                  var npub = root.space && root.space.npub ? String(root.space.npub) : ""
-                  return npub ? device + " · " + npub.slice(0, 16) + "…" : device
-                }
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-              }
-            }
-
-            Button {
-              id: headerSyncBtn
-              iconText: "󰑓"
-              tooltipText: strings.t("sync.now")
-              foreground: root.muted
-              iconSize: Style.font.icon
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(6)
-              anchors.verticalCenter: parent.verticalCenter
-              onClicked: root.request("sync.now")
-            }
-          }
-
-          // Subview header
-          Row {
-            id: subviewHeader
-            visible: root.view !== "main"
-            width: parent.width
-            spacing: Style.space(8)
-
-            Button {
-              text: Commons.I18n.rightToLeft ? "→" : "←"
-              tooltipText: strings.t("back")
-              foreground: root.fg
-              bordered: true
-              fontSize: Style.font.icon
-              horizontalPadding: Style.space(7)
-              verticalPadding: Style.space(3)
-              onClicked: root.back()
-            }
-
-            PlainText {
-              text: root.viewTitle
-              color: root.fg
-              font.family: Style.font.family
-              font.pixelSize: Style.font.subtitle
-              font.bold: true
-              anchors.verticalCenter: parent.verticalCenter
-            }
-          }
-        }
-
-        // ---------------------------------------------------------- error box
-        Rectangle {
-          width: parent.width
-          height: errorRow.implicitHeight + root.pad
-          visible: root.errorText !== ""
-          radius: Style.cornerRadius
-          color: Commons.Util.alpha(root.urgent, 0.12)
-          border.width: 1
-          border.color: Commons.Util.alpha(root.urgent, 0.35)
-
-          Row {
-            id: errorRow
-            x: root.pad
-            y: root.pad / 2
-            width: parent.width - root.pad * 2
-            spacing: Style.space(6)
-
-            PlainText {
-              text: "󰀦"
-              color: root.urgent
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              anchors.top: parent.top
-            }
-
-            PlainText {
-              width: parent.width - Style.space(20)
-              text: root.errorText
-              color: root.urgent
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-          }
-        }
-
-        // ====================================================== segmented tabs
-        Rectangle {
-          visible: root.view === "main"
-          width: parent.width
-          height: tabRow.implicitHeight + Style.space(6)
-          radius: Style.cornerRadius
-          color: root.surface
-
-          Row {
-            id: tabRow
-            x: Style.space(3)
-            y: Style.space(3)
-            width: parent.width - Style.space(6)
-            spacing: Style.space(3)
-
-            Repeater {
-              model: [
-                { id: "overview", label: strings.t("tabs.overview"), badge: root.peersOnline > 0 ? Commons.I18n.formatNumber(root.peersOnline) : "" },
-                { id: "sharing", label: strings.t("tabs.sharing"), badge: "" },
-                { id: "vault", label: strings.t("tabs.vault"), badge: root.identities.length > 0 ? Commons.I18n.formatNumber(root.identities.length) : "" }
-              ]
-
-              delegate: Rectangle {
-                required property var modelData
-                readonly property bool current: root.activeTab === modelData.id
-                width: (tabRow.width - Style.space(6)) / 3
-                height: tabInner.implicitHeight + Style.space(8)
-                radius: Math.max(0, Style.cornerRadius - Style.space(2))
-                color: current
-                  ? Commons.Util.alpha(root.accent, 0.16)
-                  : tabHover.hovered
-                    ? root.surfaceStrong
-                    : "transparent"
-                border.width: current ? 1 : 0
-                border.color: Commons.Util.alpha(root.accent, 0.30)
-
-                Behavior on color {
-                  ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-                }
-
-                HoverHandler { id: tabHover }
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.activeTab = modelData.id
-                }
-
-                Row {
-                  id: tabInner
-                  anchors.centerIn: parent
-                  spacing: Style.space(5)
-
-                  PlainText {
-                    text: modelData.label
-                    color: current ? root.accent : (tabHover.hovered ? root.fg : root.muted)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                    font.bold: current
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-
-                  Rectangle {
-                    visible: modelData.badge !== ""
-                    width: badgeText.implicitWidth + Style.space(8)
-                    height: badgeText.implicitHeight + Style.space(2)
-                    radius: height / 2
-                    color: current
-                      ? Commons.Util.alpha(root.accent, 0.22)
-                      : root.surfaceStrong
+                  // Account Name, Device Handle, npub Pill
+                  Column {
+                    width: Math.max(Style.space(180), parent.width - Style.space(390))
+                    spacing: Style.space(3)
                     anchors.verticalCenter: parent.verticalCenter
 
-                    PlainText {
-                      id: badgeText
-                      anchors.centerIn: parent
-                      text: modelData.badge
-                      color: current ? root.accent : root.muted
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      font.bold: current
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        // ============================================================ main view
-        Column {
-          width: parent.width
-          visible: root.view === "main"
-          spacing: root.gap
-
-          // ----------------------------------------------------- tab: overview
-          Column {
-            width: parent.width
-            visible: root.activeTab === "overview"
-            spacing: root.gap
-
-            // Relay section
-            Column {
-              width: parent.width
-              spacing: Style.space(8)
-
-              PanelSectionHeader {
-                text: strings.t("relay.title")
-                foreground: root.fg
-                fontSize: Style.font.caption
-              }
-
-              ButtonGroup {
-                width: parent.width
-                focusable: false
-                foreground: root.fg
-                accent: root.accent
-                fontSize: Style.font.bodySmall
-                value: root.relay.mode || ""
-                options: [
-                  { value: "host", label: strings.t("relay.host"), tooltip: strings.t("relay.hostTip") },
-                  { value: "auto", label: strings.t("relay.auto"), tooltip: strings.t("relay.autoTip") },
-                  { value: "join", label: strings.t("relay.join"), tooltip: strings.t("relay.joinTip") },
-                  { value: "off", label: strings.t("relay.off"), tooltip: strings.t("relay.offTip") }
-                ]
-                onChanged: function(mode) { root.request("relay.set", { mode: mode }) }
-              }
-
-              PlainText {
-                width: parent.width
-                text: root.roleDescription
-                color: root.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              // Copyable relay address chip
-              BorderSurface {
-                visible: root.relayAddress !== ""
-                width: parent.width
-                implicitHeight: addressRow.implicitHeight + Style.space(10)
-                radius: Style.cornerRadius
-                color: root.surface
-                borderSpec: Border.controlSpec("normal", root.fg, root.accent)
-
-                Row {
-                  id: addressRow
-                  x: Style.space(10)
-                  width: parent.width - Style.space(16)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(6)
-
-                  PlainText {
-                    text: "󰒍"
-                    color: root.faint
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-
-                  PlainText {
-                    width: Math.max(0, parent.width - copyAddrBtn.width - Style.space(22))
-                    text: root.relayAddress
-                    color: root.fg
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    elide: Text.ElideMiddle
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-
-                  Button {
-                    id: copyAddrBtn
-                    text: root.copiedKey === "addr" ? strings.t("invite.copied") : ""
-                    iconText: root.copiedKey === "addr" ? "󰄬" : "󰆏"
-                    tooltipText: strings.t("invite.copyRelay")
-                    foreground: root.copiedKey === "addr" ? root.accent : root.muted
-                    fontSize: Style.font.caption
-                    iconSize: Style.font.bodySmall
-                    horizontalPadding: Style.space(6)
-                    verticalPadding: Style.space(2)
-                    onClicked: root.copyValue("addr", root.relayAddress)
-                  }
-                }
-              }
-
-              Toggle {
-                width: parent.width
-                visible: root.discoveryVisible
-                label: strings.t("relay.autoConnect")
-                description: strings.t("relay.autoConnectDescription")
-                checked: root.relay.autoConnect === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("relay.set", { autoConnect: !(root.relay.autoConnect === true) })
-              }
-
-              Row {
-                width: parent.width
-                spacing: Style.space(6)
-
-                Button {
-                  visible: !root.hosting && root.connected
-                  text: strings.t("relay.change")
-                  tooltipText: strings.t("relay.changeTip")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(4)
-                  onClicked: root.openView("join")
-                }
-
-                Item {
-                  width: Math.max(0, parent.width - pairingButton.width - ((!root.hosting && root.connected) ? Style.space(6) : 0))
-                  height: 1
-                }
-
-                Button {
-                  id: pairingButton
-                  text: root.relayOff
-                    ? strings.t("relay.enable")
-                    : root.connected
-                      ? strings.t("relay.invite")
-                      : strings.t("relay.joinGroup")
-                  iconText: root.relayOff ? "󰐊" : (root.connected ? "󰐕" : "󰌷")
-                  selected: true
-                  foreground: root.fg
-                  fontSize: Style.font.bodySmall
-                  iconSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(10)
-                  verticalPadding: Style.space(5)
-                  onClicked: {
-                    if (root.relayOff) root.request("relay.set", { mode: "auto" })
-                    else if (root.connected) root.openView("invite")
-                    else root.openView("join")
-                  }
-                }
-              }
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            // Connections section
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              Item {
-                width: parent.width
-                height: Math.max(connectionsTitle.implicitHeight, connMetaText.implicitHeight)
-
-                PanelSectionHeader {
-                  id: connectionsTitle
-                  text: strings.t("connections.title")
-                  foreground: root.fg
-                  fontSize: Style.font.caption
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                PlainText {
-                  id: connMetaText
-                  text: root.hosting
-                    ? strings.tn("connections.relayClients", root.relayClients).arg(Commons.I18n.formatNumber(root.relayClients))
-                    : (root.peersOnline > 0
-                        ? strings.tn("connections.online", root.peersOnline).arg(Commons.I18n.formatNumber(root.peersOnline))
-                        : "")
-                  color: root.faint
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-              }
-
-              Repeater {
-                model: root.peerList.slice(0, 4)
-                delegate: Rectangle {
-                  required property var modelData
-                  width: parent.width
-                  height: peerRow.implicitHeight + Style.space(12)
-                  radius: Style.cornerRadius
-                  color: root.surface
-
-                  Row {
-                    id: peerRow
-                    x: Style.space(10)
-                    width: parent.width - Style.space(20)
-                    spacing: Style.space(8)
-                    anchors.verticalCenter: parent.verticalCenter
-
-                    Rectangle {
-                      width: Style.space(7)
-                      height: width
-                      radius: width / 2
-                      color: modelData.online ? root.accent : root.faint
-                      anchors.verticalCenter: parent.verticalCenter
-                    }
-
-                    Column {
-                      width: Math.max(0, parent.width - seenPill.width - Style.space(22))
-                      spacing: 0
-
+                    Row {
+                      spacing: Style.space(6)
                       PlainText {
-                        width: parent.width
-                        text: modelData.device || strings.t("connections.desktop")
+                        text: root.activeSigner && root.activeSigner.label ? root.activeSigner.label : "Omarchy Nostr"
                         color: root.fg
                         font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                        font.bold: modelData.online === true
-                        elide: Text.ElideRight
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                        anchors.verticalCenter: parent.verticalCenter
                       }
                       PlainText {
-                        width: parent.width
-                        text: String(modelData.npub).slice(0, 20) + "…"
-                        color: root.faint
+                        text: "󰄬"
+                        color: root.cyan
                         font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
+                        font.pixelSize: Style.font.body
+                        anchors.verticalCenter: parent.verticalCenter
                       }
+                    }
+
+                    PlainText {
+                      text: "@" + (root.status && root.status.deviceName ? root.status.deviceName : "desktop") + ".omarchy"
+                      color: root.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
                     }
 
                     Rectangle {
-                      id: seenPill
-                      width: seenText.implicitWidth + Style.space(10)
-                      height: seenText.implicitHeight + Style.space(4)
-                      radius: height / 2
-                      color: modelData.online ? Commons.Util.alpha(root.accent, 0.14) : root.surfaceStrong
-                      anchors.verticalCenter: parent.verticalCenter
+                      width: npubText.implicitWidth + Style.space(14)
+                      height: Style.space(22)
+                      radius: Style.space(6)
+                      color: root.bgBase
+                      border.width: 1
+                      border.color: root.borderSubtle
 
                       PlainText {
-                        id: seenText
+                        id: npubText
                         anchors.centerIn: parent
-                        text: modelData.online ? strings.t("connections.now") : root.relativeTime(modelData.lastSeen)
-                        color: modelData.online ? root.accent : root.faint
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
+                        text: root.copiedKey === "heroNpub"
+                          ? "Copied npub!"
+                          : (root.activeSigner ? root.shortNpub(root.activeSigner.npub) : "No npub")
+                        color: root.copiedKey === "heroNpub" ? root.cyan : root.muted
+                        font.family: Style.font.monospace || Style.font.family
+                        font.pixelSize: Style.font.caption - 1
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: if (root.activeSigner) root.copyWithFeedback("heroNpub", root.activeSigner.npub)
                       }
                     }
                   }
-                }
-              }
 
-              // Empty state for peers
-              Rectangle {
-                visible: root.peerList.length === 0
-                width: parent.width
-                height: emptyPeersRow.implicitHeight + Style.space(14)
-                radius: Style.cornerRadius
-                color: root.surface
-
-                Row {
-                  id: emptyPeersRow
-                  x: Style.space(10)
-                  width: parent.width - Style.space(20)
-                  spacing: Style.space(10)
-                  anchors.verticalCenter: parent.verticalCenter
-
-                  PlainText {
-                    text: "󰍹"
-                    color: root.faint
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.heading
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-
+                  // Right Metric Pills + Sync Now CTA
                   Column {
-                    width: parent.width - Style.space(32)
-                    spacing: Style.space(2)
-
-                    PlainText {
-                      width: parent.width
-                      text: strings.t("connections.none")
-                      color: root.muted
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.bodySmall
-                    }
-                    PlainText {
-                      width: parent.width
-                      text: strings.t("connections.hint")
-                      color: root.faint
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      wrapMode: Text.WordWrap
-                    }
-                  }
-                }
-              }
-            }
-            // Card: LAN Drop
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-              visible: root.sync.drop === true
-
-              Item {
-                width: parent.width
-                height: Math.max(dropHeader.implicitHeight, dropActionsRow.implicitHeight)
-
-                PanelSectionHeader {
-                  id: dropHeader
-                  text: strings.t("drop.title")
-                  foreground: root.fg
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Row {
-                  id: dropActionsRow
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(4)
-
-                  Button {
-                    text: strings.t("drop.sendClip")
-                    foreground: root.fg
-                    bordered: true
-                    fontSize: Style.font.caption
-                    horizontalPadding: Style.space(7)
-                    verticalPadding: Style.space(2)
-                    onClicked: root.request("drop.clip")
-                  }
-
-                  Button {
-                    text: strings.t("drop.sendShot")
-                    foreground: root.fg
-                    bordered: true
-                    fontSize: Style.font.caption
-                    horizontalPadding: Style.space(7)
-                    verticalPadding: Style.space(2)
-                    onClicked: root.request("drop.screenshot")
-                  }
-
-                  Button {
-                    visible: root.drops.length > 0
-                    text: strings.t("drop.clear")
-                    foreground: root.muted
-                    fontSize: Style.font.caption
-                    horizontalPadding: Style.space(6)
-                    verticalPadding: Style.space(2)
-                    onClicked: root.request("drop.clear")
-                  }
-                }
-              }
-
-              Repeater {
-                model: root.drops.slice(0, 3)
-                delegate: Rectangle {
-                  required property var modelData
-                  width: parent.width
-                  height: dropItemRow.implicitHeight + Style.space(10)
-                  radius: Style.cornerRadius
-                  color: root.surface
-
-                  Row {
-                    id: dropItemRow
-                    x: Style.space(10)
-                    width: parent.width - Style.space(20)
+                    width: Style.space(300)
                     spacing: Style.space(6)
                     anchors.verticalCenter: parent.verticalCenter
 
-                    Column {
-                      width: Math.max(0, parent.width - dropBtns.width - Style.space(8))
-                      spacing: 0
+                    Row {
+                      anchors.right: parent.right
+                      spacing: Style.space(6)
 
-                      PlainText {
-                        width: parent.width
-                        text: modelData.kind === "text" && modelData.preview ? modelData.preview : (modelData.name || "drop")
-                        color: root.fg
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                        elide: Text.ElideRight
+                      // Signers Count Pill
+                      Rectangle {
+                        height: Style.space(24)
+                        width: signersPillTxt.implicitWidth + Style.space(14)
+                        radius: Style.space(12)
+                        color: root.bgElevated
+                        border.width: 1
+                        border.color: root.borderSubtle
+
+                        PlainText {
+                          id: signersPillTxt
+                          anchors.centerIn: parent
+                          text: root.identities.length + (root.identities.length === 1 ? " Signer" : " Signers")
+                          color: root.fg
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption - 1
+                        }
                       }
 
-                      PlainText {
-                        width: parent.width
-                        text: (modelData.sender || strings.t("connections.desktop")) + " · " + root.formatBytes(modelData.size || 0)
-                        color: root.faint
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
+                      // Peers / Relays Pill
+                      Rectangle {
+                        height: Style.space(24)
+                        width: peersPillRow.implicitWidth + Style.space(14)
+                        radius: Style.space(12)
+                        color: root.bgElevated
+                        border.width: 1
+                        border.color: root.borderSubtle
+
+                        Row {
+                          id: peersPillRow
+                          anchors.centerIn: parent
+                          spacing: Style.space(5)
+                          Rectangle {
+                            width: Style.space(6)
+                            height: Style.space(6)
+                            radius: Style.space(3)
+                            color: root.emerald
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+                          PlainText {
+                            text: root.peersOnline + " Online"
+                            color: root.fg
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                          }
+                        }
                       }
                     }
 
                     Row {
-                      id: dropBtns
-                      spacing: Style.space(4)
-                      anchors.verticalCenter: parent.verticalCenter
+                      anchors.right: parent.right
+                      spacing: Style.space(6)
 
-                      Button {
-                        text: strings.t("drop.copy")
-                        foreground: root.accent
-                        bordered: true
-                        fontSize: Style.font.caption
-                        horizontalPadding: Style.space(6)
-                        verticalPadding: Style.space(2)
-                        onClicked: root.request("drop.pull", { dropId: modelData.id, copy: true })
+                      Rectangle {
+                        height: Style.space(28)
+                        width: nip44Row.implicitWidth + Style.space(14)
+                        radius: Style.space(14)
+                        color: root.bgElevated
+                        border.width: 1
+                        border.color: root.borderSubtle
+
+                        Row {
+                          id: nip44Row
+                          anchors.centerIn: parent
+                          spacing: Style.space(5)
+                          PlainText {
+                            text: "󰌾"
+                            color: root.cyan
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+                          PlainText {
+                            text: "NIP-44 Encrypted"
+                            color: root.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+                        }
                       }
 
-                      Button {
-                        text: strings.t("drop.save")
-                        foreground: root.fg
-                        bordered: true
-                        fontSize: Style.font.caption
-                        horizontalPadding: Style.space(6)
-                        verticalPadding: Style.space(2)
-                        onClicked: root.request("drop.pull", { dropId: modelData.id, copy: false })
-                      }
-                    }
-                  }
-                }
-              }
+                      // Sync Now Gradient Button
+                      Rectangle {
+                        height: Style.space(28)
+                        width: Style.space(86)
+                        radius: Style.space(14)
+                        gradient: Gradient {
+                          orientation: Gradient.Horizontal
+                          GradientStop { position: 0.0; color: root.violet }
+                          GradientStop { position: 1.0; color: root.cyan }
+                        }
 
-              PlainText {
-                visible: root.drops.length === 0
-                width: parent.width
-                text: strings.t("drop.empty")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-            }
-          }
+                        PlainText {
+                          anchors.centerIn: parent
+                          text: "Sync Now"
+                          color: "#FFFFFF"
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                        }
 
-          // ------------------------------------------------------ tab: sharing
-          Column {
-            width: parent.width
-            visible: root.activeTab === "sharing"
-            spacing: root.gap
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.look")
-              description: strings.t("sharing.lookDescription")
-              checked: root.sync.look === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              descriptionSize: Style.font.caption
-              onClicked: root.request("sync.set", { key: "look", value: !(root.sync.look === true) })
-            }
-
-            Row {
-              width: parent.width
-              visible: root.sync.look === true
-              spacing: Style.space(6)
-
-              Button {
-                text: strings.t("sharing.shareLook")
-                iconText: "󰕒"
-                tooltipText: strings.t("sharing.shareLookTip")
-                foreground: root.fg
-                bordered: true
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(4)
-                onClicked: root.request("look.push")
-              }
-              Button {
-                text: strings.t("sharing.applyLook")
-                iconText: "󰸉"
-                tooltipText: strings.t("sharing.applyLookTip")
-                foreground: root.fg
-                bordered: true
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(4)
-                onClicked: root.request("look.apply")
-              }
-            }
-
-            Button {
-              width: parent.width
-              visible: root.sync.hasPendingBarLayout === true
-              text: strings.t("sharing.applyBarLayout")
-              selected: true
-              foreground: root.fg
-              fontSize: Style.font.caption
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(4)
-              onClicked: root.request("bar.apply")
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.agents")
-              description: strings.t("sharing.agentsDescription")
-              checked: root.sync.agents === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              descriptionSize: Style.font.caption
-              onClicked: root.request("sync.set", { key: "agents", value: !(root.sync.agents === true) })
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(4)
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.aiConfigs")
-                description: strings.t("sharing.aiConfigsDescription")
-                checked: root.sync.aiConfigs === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("sync.set", { key: "aiConfigs", value: !(root.sync.aiConfigs === true) })
-              }
-
-              Row {
-                width: parent.width
-                spacing: Style.space(8)
-                visible: root.sync.aiConfigs === true
-
-                Rectangle {
-                  width: aiCountsLabel.implicitWidth + Style.space(12)
-                  height: aiCountsLabel.implicitHeight + Style.space(4)
-                  radius: Style.cornerRadius
-                  color: root.surface
-                  anchors.verticalCenter: parent.verticalCenter
-
-                  PlainText {
-                    id: aiCountsLabel
-                    anchors.centerIn: parent
-                    text: strings.t("sharing.aiConfigsCounts")
-                      .arg(Commons.I18n.formatNumber(root.sync.aiConfigCount || 0))
-                      .arg(Commons.I18n.formatNumber(root.sync.aiSkillCount || 0))
-                    color: root.faint
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                  }
-                }
-
-                Button {
-                  text: strings.t("sharing.applyAiConfigs")
-                  iconText: root.sync.applyAiConfigs === true ? "󰄬" : "󰄱"
-                  foreground: root.sync.applyAiConfigs === true ? root.accent : root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  iconSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.request("sync.set", { key: "applyAiConfigs", value: !(root.sync.applyAiConfigs === true) })
-                }
-              }
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(4)
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.store")
-                description: strings.t("sharing.storeDescription")
-                checked: root.sync.store === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("sync.set", { key: "store", value: !(root.sync.store === true) })
-              }
-
-              Rectangle {
-                width: storeKeysLabel.implicitWidth + Style.space(12)
-                height: storeKeysLabel.implicitHeight + Style.space(4)
-                radius: Style.cornerRadius
-                color: root.surface
-
-                PlainText {
-                  id: storeKeysLabel
-                  anchors.centerIn: parent
-                  text: strings.t("sharing.storeKeys").arg(Commons.I18n.formatNumber(root.sync.storeKeys || 0))
-                  color: root.faint
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                }
-              }
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(4)
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.blossom")
-                description: strings.t("sharing.blossomDescription")
-                checked: root.sync.blossom === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("sync.set", { key: "blossom", value: !(root.sync.blossom === true) })
-              }
-
-              Row {
-                width: parent.width
-                spacing: Style.space(6)
-                visible: root.sync.blossom === true
-
-                Rectangle {
-                  width: blossomStatsLabel.implicitWidth + Style.space(12)
-                  height: blossomStatsLabel.implicitHeight + Style.space(4)
-                  radius: Style.cornerRadius
-                  color: root.surface
-
-                  PlainText {
-                    id: blossomStatsLabel
-                    anchors.centerIn: parent
-                    text: strings.t("sharing.blossomStats")
-                      .arg(Commons.I18n.formatNumber(root.blossom.count || 0))
-                      .arg(root.formatBytes(root.blossom.bytes || 0))
-                    color: root.faint
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                  }
-                }
-
-                Button {
-                  visible: (root.blossom.count || 0) > 0
-                  text: strings.t("sharing.blossomClear")
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.request("blossom.clear")
-                }
-              }
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.customThemes")
-              description: strings.t("sharing.customThemesDescription")
-              checked: root.sync.customThemes === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              descriptionSize: Style.font.caption
-              onClicked: root.request("sync.set", { key: "customThemes", value: !(root.sync.customThemes === true) })
-            }
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.customPlugins")
-              description: strings.t("sharing.customPluginsDescription")
-              checked: root.sync.customPlugins === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              descriptionSize: Style.font.caption
-              onClicked: root.request("sync.set", { key: "customPlugins", value: !(root.sync.customPlugins === true) })
-            }
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.mcpConfigs")
-              description: strings.t("sharing.mcpConfigsDescription")
-              checked: root.sync.mcpConfigs === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              descriptionSize: Style.font.caption
-              onClicked: root.request("sync.set", { key: "mcpConfigs", value: !(root.sync.mcpConfigs === true) })
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(4)
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.dotfiles")
-                description: strings.t("sharing.dotfilesDescription")
-                checked: root.sync.dotfiles === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("sync.set", { key: "dotfiles", value: !(root.sync.dotfiles === true) })
-              }
-
-              Button {
-                visible: root.sync.dotfiles === true
-                text: strings.t("sharing.applyDotfiles")
-                iconText: root.sync.applyDotfiles === true ? "󰄬" : "󰄱"
-                foreground: root.sync.applyDotfiles === true ? root.accent : root.fg
-                bordered: true
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(3)
-                onClicked: root.request("sync.set", { key: "applyDotfiles", value: !(root.sync.applyDotfiles === true) })
-              }
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.notifyDrops")
-              checked: root.notify.drops === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              onClicked: root.request("notify.set", { key: "drops", value: !(root.notify.drops === true) })
-            }
-
-            Toggle {
-              width: parent.width
-              label: strings.t("sharing.notifyPeers")
-              checked: root.notify.peers === true
-              foreground: root.fg
-              accent: root.accent
-              titleSize: Style.font.bodySmall
-              onClicked: root.request("notify.set", { key: "peers", value: !(root.notify.peers === true) })
-            }
-
-            PanelSeparator { foreground: root.fg }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              Toggle {
-                width: parent.width
-                label: strings.t("sharing.offLan")
-                description: strings.t("sharing.offLanDescription")
-                checked: root.relay.offLanFallback === true
-                foreground: root.fg
-                accent: root.accent
-                titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
-                onClicked: root.request("relay.set", { offLanFallback: !(root.relay.offLanFallback === true) })
-              }
-
-              Column {
-                width: parent.width
-                spacing: Style.space(4)
-                visible: root.relay.offLanFallback === true
-
-                TextField {
-                  width: parent.width
-                  text: root.remoteUrlDraft || (root.relay.remoteUrl || "")
-                  placeholderText: strings.t("sharing.remoteRelayPlaceholder")
-                  foreground: root.fg
-                  verticalPadding: Style.space(4)
-                  onTextChanged: root.remoteUrlDraft = text
-                }
-
-                TextField {
-                  width: parent.width
-                  text: root.remoteBlossomDraft || (root.relay.remoteBlossomUrl || "")
-                  placeholderText: strings.t("sharing.remoteBlossomPlaceholder")
-                  foreground: root.fg
-                  verticalPadding: Style.space(4)
-                  onTextChanged: root.remoteBlossomDraft = text
-                }
-
-                Button {
-                  text: strings.t("sharing.saveRemote")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.request("relay.set", {
-                    remoteUrl: root.remoteUrlDraft || (root.relay.remoteUrl || ""),
-                    remoteBlossomUrl: root.remoteBlossomDraft || (root.relay.remoteBlossomUrl || ""),
-                  })
-                }
-              }
-            }
-          }
-
-          // -------------------------------------------------------- tab: vault
-          Column {
-            width: parent.width
-            visible: root.activeTab === "vault"
-            spacing: Style.space(8)
-
-            Item {
-              width: parent.width
-              height: Math.max(identitiesTitle.implicitHeight, addIdentityButton.implicitHeight)
-
-              PanelSectionHeader {
-                id: identitiesTitle
-                text: strings.t("identities.title")
-                foreground: root.fg
-                fontSize: Style.font.caption
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Button {
-                id: addIdentityButton
-                text: strings.t("identities.add")
-                iconText: "󰐕"
-                selected: true
-                foreground: root.fg
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(3)
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                onClicked: root.openView("add")
-              }
-            }
-
-            Repeater {
-              model: root.identities
-              delegate: BorderSurface {
-                required property var modelData
-                readonly property bool isSync: modelData.isDefault === true
-                width: parent.width
-                implicitHeight: identityRow.implicitHeight + Style.space(12)
-                radius: Style.cornerRadius
-                color: isSync
-                  ? Commons.Util.alpha(root.accent, 0.08)
-                  : (identityHover.hovered ? root.surfaceStrong : root.surface)
-                borderSpec: isSync
-                  ? Border.controlSpec("selected", root.fg, root.accent)
-                  : Border.controlSpec("normal", root.fg, root.accent)
-
-                HoverHandler { id: identityHover }
-
-                Item {
-                  id: identityRow
-                  x: Style.space(10)
-                  width: parent.width - Style.space(16)
-                  height: implicitHeight
-                  implicitHeight: Math.max(identityText.implicitHeight, identityActions.implicitHeight)
-                  anchors.verticalCenter: parent.verticalCenter
-
-                  Column {
-                    id: identityText
-                    anchors.left: parent.left
-                    anchors.right: identityActions.left
-                    anchors.rightMargin: Style.space(6)
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 0
-
-                    PlainText {
-                      width: parent.width
-                      text: modelData.label
-                      color: isSync ? root.accent : root.fg
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.bodySmall
-                      font.bold: isSync
-                      elide: Text.ElideRight
-                    }
-                    PlainText {
-                      width: parent.width
-                      text: String(modelData.npub).slice(0, 22) + "…"
-                      color: root.faint
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                      elide: Text.ElideRight
-                    }
-                  }
-
-                  Row {
-                    id: identityActions
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(4)
-
-                    Rectangle {
-                      visible: isSync
-                      width: syncBadgeText.implicitWidth + Style.space(10)
-                      height: syncBadgeText.implicitHeight + Style.space(4)
-                      radius: height / 2
-                      color: Commons.Util.alpha(root.accent, 0.18)
-                      anchors.verticalCenter: parent.verticalCenter
-
-                      PlainText {
-                        id: syncBadgeText
-                        anchors.centerIn: parent
-                        text: strings.t("identities.syncBadge")
-                        color: root.accent
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        font.bold: true
-                      }
-                    }
-
-                    Button {
-                      visible: !isSync
-                      text: strings.t("identities.use")
-                      tooltipText: strings.t("identities.useTip")
-                      foreground: root.fg
-                      bordered: true
-                      fontSize: Style.font.caption
-                      horizontalPadding: Style.space(7)
-                      verticalPadding: Style.space(2)
-                      onClicked: root.request("identity.default", { pubkey: modelData.pubkey })
-                    }
-
-                    Button {
-                      text: "󰏫"
-                      tooltipText: strings.t("identities.rename")
-                      foreground: root.muted
-                      fontSize: Style.font.bodySmall
-                      horizontalPadding: Style.space(5)
-                      verticalPadding: Style.space(2)
-                      onClicked: root.openRename(modelData)
-                    }
-
-                    Button {
-                      visible: !isSync
-                      text: root.confirmDelete === modelData.pubkey
-                        ? strings.t("identities.confirm")
-                        : "󰆴"
-                      tooltipText: strings.t("identities.delete")
-                      foreground: root.confirmDelete === modelData.pubkey ? root.urgent : root.muted
-                      bordered: root.confirmDelete === modelData.pubkey
-                      fontSize: root.confirmDelete === modelData.pubkey ? Style.font.caption : Style.font.bodySmall
-                      horizontalPadding: Style.space(5)
-                      verticalPadding: Style.space(2)
-                      onClicked: {
-                        if (root.confirmDelete === modelData.pubkey) {
-                          root.confirmDelete = ""
-                          root.request("identity.delete", { pubkey: modelData.pubkey })
-                        } else {
-                          root.confirmDelete = modelData.pubkey
-                          deleteConfirmTimer.restart()
+                        MouseArea {
+                          anchors.fill: parent
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.request("sync.now")
                         }
                       }
                     }
                   }
                 }
               }
-            }
 
-            PlainText {
-              width: parent.width
-              visible: root.identities.length === 1
-              text: strings.t("identities.onlyOneHint")
-              color: root.faint
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-
-            PlainText {
-              width: parent.width
-              visible: root.identities.length > 1
-              text: strings.t("identities.switchWarning")
-              color: root.faint
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-          }
-        }
-
-        // ================================================================ add
-        Column {
-          width: parent.width
-          visible: root.view === "add"
-          spacing: root.gap
-
-          PlainText {
-            width: parent.width
-            text: strings.t("identities.addIntro")
-            color: root.muted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
-          Rectangle {
-            width: parent.width
-            height: generateInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
-
-            Column {
-              id: generateInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
-              spacing: Style.space(6)
-
-              PlainText {
-                width: parent.width
-                text: strings.t("identities.generateTitle")
-                color: root.fg
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-              }
-              PlainText {
-                width: parent.width
-                text: strings.t("identities.generateDescription")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-              TextField {
-                width: parent.width
-                text: root.generateLabel
-                placeholderText: strings.t("identities.labelOptional")
-                foreground: root.fg
-                verticalPadding: Style.space(4)
-                onTextChanged: root.generateLabel = text
-              }
-              Button {
-                text: strings.t("identities.generate")
-                selected: true
-                foreground: root.fg
-                fontSize: Style.font.bodySmall
-                horizontalPadding: Style.space(10)
-                verticalPadding: Style.space(4)
-                onClicked: root.submitGenerate()
-              }
-            }
-          }
-
-          PlainText {
-            width: parent.width
-            text: strings.t("identities.or")
-            color: root.faint
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            horizontalAlignment: Text.AlignHCenter
-          }
-
-          Rectangle {
-            width: parent.width
-            height: importInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
-
-            Column {
-              id: importInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
-              spacing: Style.space(6)
-
-              PlainText {
-                width: parent.width
-                text: strings.t("identities.importTitle")
-                color: root.fg
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-              }
-              PlainText {
-                width: parent.width
-                text: strings.t("identities.importDescription")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-              TextField {
-                width: parent.width
-                text: root.importLabel
-                placeholderText: strings.t("identities.labelOptional")
-                foreground: root.fg
-                verticalPadding: Style.space(4)
-                onTextChanged: root.importLabel = text
-              }
-              TextField {
-                width: parent.width
-                text: root.addNsec
-                placeholderText: strings.t("identities.nsecPlaceholder")
-                password: true
-                revealed: root.revealSecret
-                foreground: root.fg
-                verticalPadding: Style.space(4)
-                onTextChanged: root.addNsec = text
-                onAccepted: root.submitImport()
-              }
+              // ======================================= TAB: DASHBOARD (2-COL)
               Row {
-                spacing: Style.space(6)
-                Button {
-                  text: root.revealSecret ? strings.t("identities.hide") : strings.t("identities.reveal")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.revealSecret = !root.revealSecret
-                }
-                Button {
-                  text: strings.t("identities.import")
-                  selected: true
-                  foreground: root.fg
-                  fontSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(10)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.submitImport()
-                }
-              }
-            }
-          }
-
-          PlainText {
-            width: parent.width
-            text: strings.t("identities.notDefaultNote")
-            color: root.faint
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
-        }
-
-        // ============================================================ invite
-        Column {
-          width: parent.width
-          visible: root.view === "invite"
-          spacing: root.gap
-
-          PlainText {
-            width: parent.width
-            text: strings.t("invite.intro")
-            color: root.muted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
-          // Relay address copy field
-          Column {
-            width: parent.width
-            spacing: Style.space(4)
-
-            PanelSectionHeader {
-              text: strings.t("invite.relay")
-              foreground: root.fg
-              fontSize: Style.font.caption
-            }
-
-            BorderSurface {
-              width: parent.width
-              implicitHeight: inviteRelayRow.implicitHeight + Style.space(12)
-              radius: Style.cornerRadius
-              color: root.surface
-              borderSpec: Border.controlSpec("normal", root.fg, root.accent)
-
-              Row {
-                id: inviteRelayRow
-                x: Style.space(10)
-                width: parent.width - Style.space(16)
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(6)
-
-                PlainText {
-                  width: Math.max(0, parent.width - inviteCopyRelayBtn.width - Style.space(6))
-                  text: root.inviteInfo && root.inviteInfo.relayUrl ? root.inviteInfo.relayUrl : (root.relay.lanUrl || "—")
-                  color: root.fg
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideMiddle
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Button {
-                  id: inviteCopyRelayBtn
-                  text: root.copiedKey === "relay" ? strings.t("invite.copied") : ""
-                  iconText: root.copiedKey === "relay" ? "󰄬" : "󰆏"
-                  tooltipText: strings.t("invite.copyRelay")
-                  foreground: root.copiedKey === "relay" ? root.accent : root.muted
-                  fontSize: Style.font.caption
-                  iconSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(6)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.copyValue("relay", root.inviteInfo && root.inviteInfo.relayUrl ? root.inviteInfo.relayUrl : root.relay.lanUrl)
-                }
-              }
-            }
-          }
-
-          // Sync key copy field
-          Column {
-            width: parent.width
-            spacing: Style.space(4)
-
-            PanelSectionHeader {
-              text: strings.t("invite.key")
-              foreground: root.fg
-              fontSize: Style.font.caption
-            }
-
-            BorderSurface {
-              width: parent.width
-              implicitHeight: inviteKeyRow.implicitHeight + Style.space(12)
-              radius: Style.cornerRadius
-              color: root.surface
-              borderSpec: Border.controlSpec("normal", root.fg, root.accent)
-
-              Row {
-                id: inviteKeyRow
-                x: Style.space(10)
-                width: parent.width - Style.space(16)
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(4)
-
-                PlainText {
-                  width: Math.max(0, parent.width - inviteRevealBtn.width - inviteCopyKeyBtn.width - Style.space(8))
-                  text: root.masked(root.inviteInfo && root.inviteInfo.nsec ? root.inviteInfo.nsec : "")
-                  color: root.fg
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.WrapAnywhere
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Button {
-                  id: inviteRevealBtn
-                  iconText: root.revealSecret ? "󰈉" : "󰈈"
-                  tooltipText: root.revealSecret ? strings.t("identities.hide") : strings.t("identities.reveal")
-                  foreground: root.muted
-                  iconSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(6)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.revealSecret = !root.revealSecret
-                }
-
-                Button {
-                  id: inviteCopyKeyBtn
-                  text: root.copiedKey === "key" ? strings.t("invite.copied") : ""
-                  iconText: root.copiedKey === "key" ? "󰄬" : "󰆏"
-                  tooltipText: strings.t("invite.copyKey")
-                  foreground: root.copiedKey === "key" ? root.accent : root.muted
-                  fontSize: Style.font.caption
-                  iconSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(6)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.copyValue("key", root.inviteInfo && root.inviteInfo.nsec ? root.inviteInfo.nsec : "")
-                }
-              }
-            }
-          }
-
-          PlainText {
-            width: parent.width
-            text: strings.t("invite.note")
-            color: root.faint
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
-        }
-
-        // ============================================================== join
-        Column {
-          width: parent.width
-          visible: root.view === "join"
-          spacing: root.gap
-
-          PlainText {
-            width: parent.width
-            text: strings.t("join.intro")
-            color: root.muted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
-          Rectangle {
-            width: parent.width
-            height: joinRelayInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
-
-            Column {
-              id: joinRelayInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
-              spacing: Style.space(6)
-
-              Item {
+                visible: root.view === "main" && root.activeTab === "dashboard"
                 width: parent.width
-                height: Math.max(joinRelayTitle.implicitHeight, searchRelayBtn.implicitHeight)
+                spacing: root.gap
 
-                PanelSectionHeader {
-                  id: joinRelayTitle
-                  text: strings.t("join.relayTitle")
-                  foreground: root.fg
-                  fontSize: Style.font.caption
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-                Button {
-                  id: searchRelayBtn
-                  text: strings.t("join.search")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(7)
-                  verticalPadding: Style.space(2)
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  onClicked: root.request("relay.discover")
-                }
-              }
+                // ----------------------- LEFT COLUMN (~60%): NEW NOSTR POST
+                Rectangle {
+                  id: composerCard
+                  width: Math.floor((parent.width - root.gap) * 0.60)
+                  height: composerCol.implicitHeight + Style.space(28)
+                  radius: Style.space(12)
+                  color: root.bgCard
+                  border.width: 1
+                  border.color: root.borderSubtle
 
-              PlainText {
-                width: parent.width
-                visible: root.discovered.length === 0
-                text: strings.t("join.none")
-                color: root.faint
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
-              PlainText {
-                width: parent.width
-                visible: root.relay.discoveryError !== undefined && root.relay.discoveryError !== ""
-                text: strings.t("join.discoveryError")
-                color: root.urgent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
+                  Column {
+                    id: composerCol
+                    anchors.fill: parent
+                    anchors.margins: Style.space(14)
+                    spacing: Style.space(10)
 
-              Repeater {
-                model: root.discovered.slice(0, 3)
-                delegate: Item {
-                  required property var modelData
-                  width: joinRelayInner.width
-                  height: discoveredRow.implicitHeight + Style.space(4)
+                    // Card Header + Publish Notice
+                    Row {
+                      width: parent.width
+                      spacing: Style.space(8)
 
-                  Row {
-                    id: discoveredRow
-                    width: parent.width
-                    spacing: Style.space(6)
-                    anchors.verticalCenter: parent.verticalCenter
+                      PlainText {
+                        text: "New Nostr Post"
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.subtitle
+                        font.bold: true
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
 
-                    Rectangle {
-                      width: Style.space(6)
-                      height: width
-                      radius: width / 2
-                      color: modelData.matches ? root.accent : root.faint
-                      anchors.verticalCenter: parent.verticalCenter
+                      Item { width: Math.max(0, parent.width - Style.space(260)); height: 1 }
+
+                      PlainText {
+                        visible: root.publishNotice !== ""
+                        text: root.publishNotice
+                        color: root.emerald
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
                     }
 
-                    Column {
-                      width: Math.max(0, parent.width - useRelayButton.width - Style.space(18))
-                      spacing: 0
+                    // Posting as: Segmented Signer Selector
+                    Flow {
+                      width: parent.width
+                      spacing: Style.space(6)
+
                       PlainText {
-                        width: parent.width
-                        text: modelData.device || modelData.name
-                        color: modelData.matches ? root.accent : root.fg
+                        text: "Posting as:"
+                        color: root.muted
                         font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                        elide: Text.ElideRight
+                        font.pixelSize: Style.font.caption
+                        height: Style.space(26)
+                        verticalAlignment: Text.AlignVCenter
                       }
+
+                      Repeater {
+                        model: root.identities
+
+                        delegate: Rectangle {
+                          readonly property bool isChosen: root.activeSigner && root.activeSigner.pubkey === modelData.pubkey
+                          height: Style.space(26)
+                          width: signerChipText.implicitWidth + Style.space(18)
+                          radius: Style.space(13)
+                          color: isChosen ? Commons.Util.alpha(root.cyan, 0.16) : root.bgBase
+                          border.width: 1
+                          border.color: isChosen ? root.cyan : root.borderSubtle
+
+                          PlainText {
+                            id: signerChipText
+                            anchors.centerIn: parent
+                            text: (modelData.label || root.shortNpub(modelData.npub)) + (isChosen ? " ✓" : "")
+                            color: isChosen ? root.cyan : root.fg
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            font.bold: isChosen
+                          }
+
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.composerPubkey = modelData.pubkey
+                          }
+                        }
+                      }
+                    }
+
+                    // Writing Area
+                    Rectangle {
+                      width: parent.width
+                      height: Style.space(126)
+                      radius: Style.space(8)
+                      color: root.bgBase
+                      border.width: 1
+                      border.color: noteInput.activeFocus ? root.cyan : root.borderSubtle
+
+                      Flickable {
+                        anchors.fill: parent
+                        anchors.margins: Style.space(8)
+                        contentWidth: width
+                        contentHeight: noteInput.implicitHeight
+                        clip: true
+
+                        Controls.TextArea {
+                          id: noteInput
+                          width: parent.width
+                          text: root.noteDraft
+                          placeholderText: "Write a note to broadcast from your selected signer..."
+                          placeholderTextColor: root.faint
+                          color: root.fg
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                          wrapMode: Text.Wrap
+                          background: Item {}
+                          onTextChanged: root.noteDraft = text
+                        }
+                      }
+                    }
+
+                    // Attachments Section
+                    Column {
+                      width: parent.width
+                      spacing: Style.space(6)
+
                       PlainText {
+                        text: "Attachments"
+                        color: root.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+
+                      Rectangle {
                         width: parent.width
-                        text: modelData.address + ":" + modelData.port
+                        height: attachInner.implicitHeight + Style.space(16)
+                        radius: Style.space(8)
+                        color: root.bgBase
+                        border.width: 1
+                        border.color: root.borderSubtle
+
+                        Column {
+                          id: attachInner
+                          anchors.fill: parent
+                          anchors.margins: Style.space(8)
+                          spacing: Style.space(8)
+
+                          Flow {
+                            width: parent.width
+                            spacing: Style.space(6)
+
+                            Repeater {
+                              model: root.attachments
+
+                              delegate: Rectangle {
+                                height: Style.space(28)
+                                width: attRow.implicitWidth + Style.space(14)
+                                radius: Style.space(6)
+                                color: root.bgCard
+                                border.width: 1
+                                border.color: root.borderSubtle
+
+                                Row {
+                                  id: attRow
+                                  anchors.centerIn: parent
+                                  spacing: Style.space(6)
+
+                                  PlainText {
+                                    text: "󰈔"
+                                    color: root.cyan
+                                    font.family: Style.font.family
+                                    font.pixelSize: Style.font.caption
+                                    anchors.verticalCenter: parent.verticalCenter
+                                  }
+
+                                  PlainText {
+                                    text: modelData.name + " · Blossom"
+                                    color: root.fg
+                                    font.family: Style.font.family
+                                    font.pixelSize: Style.font.caption - 1
+                                    anchors.verticalCenter: parent.verticalCenter
+                                  }
+
+                                  PlainText {
+                                    text: "✕"
+                                    color: root.muted
+                                    font.family: Style.font.family
+                                    font.pixelSize: Style.font.caption - 1
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    MouseArea {
+                                      anchors.fill: parent
+                                      cursorShape: Qt.PointingHandCursor
+                                      onClicked: root.removeAttachment(index)
+                                    }
+                                  }
+                                }
+                              }
+                            }
+
+                            // Add Media / File Button
+                            Rectangle {
+                              height: Style.space(28)
+                              width: Style.space(120)
+                              radius: Style.space(6)
+                              color: root.bgElevated
+                              border.width: 1
+                              border.color: root.borderSubtle
+
+                              PlainText {
+                                anchors.centerIn: parent
+                                text: "+ Add Media / File"
+                                color: root.cyan
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption - 1
+                                font.bold: true
+                              }
+
+                              MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                  if (!filePicker.running) filePicker.running = true
+                                }
+                              }
+                            }
+
+                            // Toggle manual path entry
+                            Rectangle {
+                              height: Style.space(28)
+                              width: Style.space(78)
+                              radius: Style.space(6)
+                              color: root.bgCard
+                              border.width: 1
+                              border.color: root.borderSubtle
+
+                              PlainText {
+                                anchors.centerIn: parent
+                                text: "Path..."
+                                color: root.muted
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption - 1
+                              }
+
+                              MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.showAttachmentInput = !root.showAttachmentInput
+                              }
+                            }
+                          }
+
+                          // Inline manual path input
+                          Row {
+                            visible: root.showAttachmentInput
+                            width: parent.width
+                            spacing: Style.space(6)
+
+                            TextField {
+                              width: parent.width - Style.space(76)
+                              placeholderText: "/path/to/image-or-file"
+                              text: root.attachmentPathDraft
+                              onTextChanged: root.attachmentPathDraft = text
+                              onAccepted: root.addAttachmentPath(root.attachmentPathDraft)
+                            }
+
+                            Button {
+                              text: "Attach"
+                              bordered: true
+                              onClicked: root.addAttachmentPath(root.attachmentPathDraft)
+                            }
+                          }
+                        }
+                      }
+                    }
+
+                    // Footer: Hashtag Pills + Relay Pill + Publish Note CTA
+                    Row {
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      Flow {
+                        width: parent.width - Style.space(124)
+                        spacing: Style.space(6)
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Repeater {
+                          model: root.noteTags
+
+                          delegate: Rectangle {
+                            height: Style.space(24)
+                            width: tagLabel.implicitWidth + Style.space(16)
+                            radius: Style.space(12)
+                            color: root.bgBase
+                            border.width: 1
+                            border.color: root.borderSubtle
+
+                            PlainText {
+                              id: tagLabel
+                              anchors.centerIn: parent
+                              text: "#" + modelData + " ×"
+                              color: root.muted
+                              font.family: Style.font.family
+                              font.pixelSize: Style.font.caption - 1
+                            }
+
+                            MouseArea {
+                              anchors.fill: parent
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: root.removeTag(modelData)
+                            }
+                          }
+                        }
+
+                        Rectangle {
+                          height: Style.space(24)
+                          width: Style.space(68)
+                          radius: Style.space(12)
+                          color: root.publishToLan ? Commons.Util.alpha(root.emerald, 0.14) : root.bgBase
+                          border.width: 1
+                          border.color: root.publishToLan ? root.emerald : root.borderSubtle
+
+                          PlainText {
+                            anchors.centerIn: parent
+                            text: root.publishToLan ? "● LAN" : "○ LAN"
+                            color: root.publishToLan ? root.emerald : root.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                          }
+
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.publishToLan = !root.publishToLan
+                          }
+                        }
+                      }
+
+                      // Primary Gradient Publish Note Button
+                      Rectangle {
+                        width: Style.space(118)
+                        height: Style.space(34)
+                        radius: Style.space(8)
+                        gradient: Gradient {
+                          orientation: Gradient.Horizontal
+                          GradientStop { position: 0.0; color: root.violet }
+                          GradientStop { position: 1.0; color: root.cyan }
+                        }
+                        opacity: (root.noteDraft.trim() !== "" || root.attachments.length > 0) ? 1.0 : 0.45
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        PlainText {
+                          anchors.centerIn: parent
+                          text: "Publish Note"
+                          color: "#FFFFFF"
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                          font.bold: true
+                        }
+
+                        MouseArea {
+                          anchors.fill: parent
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.publishNote()
+                        }
+                      }
+                    }
+                  }
+                }
+
+                // ------------------- RIGHT COLUMN (~40%): MESH & SYNC STATUS
+                Column {
+                  width: parent.width - composerCard.width - root.gap
+                  spacing: root.gap
+
+                  PlainText {
+                    text: "Mesh & Sync Status"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                  }
+
+                  // Desktops on LAN Card
+                  Rectangle {
+                    width: parent.width
+                    height: peersCol.implicitHeight + Style.space(20)
+                    radius: Style.space(10)
+                    color: root.bgCard
+                    border.width: 1
+                    border.color: root.borderSubtle
+
+                    Column {
+                      id: peersCol
+                      anchors.fill: parent
+                      anchors.margins: Style.space(12)
+                      spacing: Style.space(8)
+
+                      PlainText {
+                        text: "Desktops on LAN"
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+
+                      PlainText {
+                        visible: root.peerList.length === 0
+                        text: "No other desktops seen yet"
                         color: root.faint
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
+                      }
+
+                      Repeater {
+                        model: root.peerList
+
+                        delegate: Row {
+                          width: parent.width
+                          spacing: Style.space(8)
+
+                          PlainText {
+                            text: "󰌢"
+                            color: modelData.online ? root.cyan : root.faint
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.body
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          PlainText {
+                            width: parent.width - Style.space(90)
+                            text: String(modelData.deviceName || modelData.name || "Desktop")
+                            color: root.fg
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            elide: Text.ElideRight
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          Row {
+                            spacing: Style.space(4)
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            Rectangle {
+                              width: Style.space(7)
+                              height: Style.space(7)
+                              radius: Style.space(4)
+                              color: modelData.online ? root.emerald : root.faint
+                              anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            PlainText {
+                              text: modelData.online ? "Online" : root.relativeTime(modelData.lastSeenAt)
+                              color: modelData.online ? root.emerald : root.muted
+                              font.family: Style.font.family
+                              font.pixelSize: Style.font.caption - 1
+                            }
+                          }
+                        }
                       }
                     }
+                  }
 
-                    Button {
-                      id: useRelayButton
-                      text: root.selectedRelay === ("ws://" + modelData.address + ":" + modelData.port)
-                        ? strings.t("join.selected")
-                        : strings.t("join.use")
-                      selected: root.selectedRelay === ("ws://" + modelData.address + ":" + modelData.port)
-                      foreground: root.fg
-                      bordered: true
-                      fontSize: Style.font.caption
-                      horizontalPadding: Style.space(7)
-                      verticalPadding: Style.space(2)
-                      onClicked: root.useDiscovered(modelData)
+                  // What Syncs Card
+                  Rectangle {
+                    width: parent.width
+                    height: syncsCol.implicitHeight + Style.space(20)
+                    radius: Style.space(10)
+                    color: root.bgCard
+                    border.width: 1
+                    border.color: root.borderSubtle
+
+                    Column {
+                      id: syncsCol
+                      anchors.fill: parent
+                      anchors.margins: Style.space(12)
+                      spacing: Style.space(8)
+
+                      PlainText {
+                        text: "What Syncs"
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+
+                      Repeater {
+                        model: [
+                          { key: "look",    icon: "󰏘", label: "Theme & Wallpaper", enabled: root.sync.look === true },
+                          { key: "agents",  icon: "󰚩", label: "Agent Identities",  enabled: root.sync.agents === true },
+                          { key: "blossom", icon: "󰆼", label: "Blossom Media",     enabled: root.sync.blossom === true }
+                        ]
+
+                        delegate: Row {
+                          width: parent.width
+                          spacing: Style.space(8)
+
+                          PlainText {
+                            text: modelData.icon
+                            color: modelData.enabled ? root.cyan : root.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.body
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          PlainText {
+                            width: parent.width - Style.space(90)
+                            text: modelData.label
+                            color: root.fg
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          PlainText {
+                            text: modelData.enabled ? "On" : "Off"
+                            color: modelData.enabled ? root.emerald : root.faint
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                            anchors.verticalCenter: parent.verticalCenter
+                          }
+
+                          // Toggle pill
+                          Rectangle {
+                            width: Style.space(34)
+                            height: Style.space(18)
+                            radius: Style.space(9)
+                            color: modelData.enabled ? root.cyan : root.bgElevated
+                            border.width: 1
+                            border.color: modelData.enabled ? root.cyan : root.borderSubtle
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            Rectangle {
+                              width: Style.space(14)
+                              height: Style.space(14)
+                              radius: Style.space(7)
+                              color: "#FFFFFF"
+                              x: modelData.enabled ? parent.width - width - Style.space(2) : Style.space(2)
+                              anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            MouseArea {
+                              anchors.fill: parent
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: {
+                                var p = {}
+                                p[modelData.key] = !modelData.enabled
+                                root.request("sync.set", p)
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  // Recent Activity Card
+                  Rectangle {
+                    width: parent.width
+                    height: activityCol.implicitHeight + Style.space(20)
+                    radius: Style.space(10)
+                    color: root.bgCard
+                    border.width: 1
+                    border.color: root.borderSubtle
+
+                    Column {
+                      id: activityCol
+                      anchors.fill: parent
+                      anchors.margins: Style.space(12)
+                      spacing: Style.space(6)
+
+                      PlainText {
+                        text: "Recent Activity"
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+
+                      PlainText {
+                        visible: root.recentActivity.length === 0
+                        text: "No recent signed events"
+                        color: root.faint
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Repeater {
+                        model: root.recentActivity.slice(0, 4)
+
+                        delegate: Row {
+                          width: parent.width
+                          spacing: Style.space(6)
+
+                          PlainText {
+                            width: parent.width - Style.space(56)
+                            text: String(modelData.title || "Event")
+                            color: root.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                            elide: Text.ElideRight
+                          }
+
+                          PlainText {
+                            width: Style.space(50)
+                            horizontalAlignment: Text.AlignRight
+                            text: root.relativeTime(modelData.at)
+                            color: root.faint
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                          }
+                        }
+                      }
                     }
                   }
                 }
               }
 
-              TextField {
+              // ===================================== TAB: COMPOSE NOTE (FULL)
+              Rectangle {
+                visible: root.view === "main" && root.activeTab === "compose"
                 width: parent.width
-                text: root.urlDraft
-                placeholderText: strings.t("relay.addressPlaceholder")
-                foreground: root.fg
-                verticalPadding: Style.space(4)
-                onTextChanged: root.urlDraft = text
-                onAccepted: root.submitUrl()
+                height: fullComposeCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: fullComposeCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  PlainText {
+                    text: "Compose & Broadcast Note"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                  }
+
+                  Flow {
+                    width: parent.width
+                    spacing: Style.space(6)
+
+                    PlainText {
+                      text: "Signer:"
+                      color: root.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      height: Style.space(26)
+                      verticalAlignment: Text.AlignVCenter
+                    }
+
+                    Repeater {
+                      model: root.identities
+
+                      delegate: Rectangle {
+                        readonly property bool isChosen: root.activeSigner && root.activeSigner.pubkey === modelData.pubkey
+                        height: Style.space(26)
+                        width: fcSignerTxt.implicitWidth + Style.space(18)
+                        radius: Style.space(13)
+                        color: isChosen ? Commons.Util.alpha(root.cyan, 0.16) : root.bgBase
+                        border.width: 1
+                        border.color: isChosen ? root.cyan : root.borderSubtle
+
+                        PlainText {
+                          id: fcSignerTxt
+                          anchors.centerIn: parent
+                          text: (modelData.label || root.shortNpub(modelData.npub)) + (isChosen ? " ✓" : "")
+                          color: isChosen ? root.cyan : root.fg
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          font.bold: isChosen
+                        }
+
+                        MouseArea {
+                          anchors.fill: parent
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.composerPubkey = modelData.pubkey
+                        }
+                      }
+                    }
+                  }
+
+                  Rectangle {
+                    width: parent.width
+                    height: Style.space(150)
+                    radius: Style.space(8)
+                    color: root.bgBase
+                    border.width: 1
+                    border.color: root.borderSubtle
+
+                    Flickable {
+                      anchors.fill: parent
+                      anchors.margins: Style.space(8)
+                      contentWidth: width
+                      contentHeight: fcNoteInput.implicitHeight
+                      clip: true
+
+                      Controls.TextArea {
+                        id: fcNoteInput
+                        width: parent.width
+                        text: root.noteDraft
+                        placeholderText: "Compose a longer note, attach Blossom media, and add custom wss:// relays..."
+                        placeholderTextColor: root.faint
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        wrapMode: Text.Wrap
+                        background: Item {}
+                        onTextChanged: root.noteDraft = text
+                      }
+                    }
+                  }
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    TextField {
+                      width: Style.space(200)
+                      placeholderText: "Add #tag"
+                      text: root.tagDraft
+                      onTextChanged: root.tagDraft = text
+                      onAccepted: root.addTag()
+                    }
+                    Button { text: "+ Tag"; bordered: true; onClicked: root.addTag() }
+
+                    TextField {
+                      width: Math.max(Style.space(180), parent.width - Style.space(450))
+                      placeholderText: "wss://relay.example.com"
+                      text: root.customRelayDraft
+                      onTextChanged: root.customRelayDraft = text
+                      onAccepted: root.addExtraRelay()
+                    }
+                    Button { text: "+ Relay"; bordered: true; onClicked: root.addExtraRelay() }
+
+                    Rectangle {
+                      width: Style.space(120)
+                      height: Style.space(34)
+                      radius: Style.space(8)
+                      gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: root.violet }
+                        GradientStop { position: 1.0; color: root.cyan }
+                      }
+                      PlainText {
+                        anchors.centerIn: parent
+                        text: "Publish Note"
+                        color: "#FFFFFF"
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.publishNote()
+                      }
+                    }
+                  }
+                }
               }
 
-              Button {
-                text: strings.t("relay.useAddress")
-                foreground: root.fg
-                bordered: true
-                fontSize: Style.font.caption
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(3)
-                onClicked: root.submitUrl()
-              }
-            }
-          }
-
-          Rectangle {
-            width: parent.width
-            height: joinKeyInner.implicitHeight + root.pad * 2
-            radius: Style.cornerRadius
-            color: root.surface
-
-            Column {
-              id: joinKeyInner
-              x: root.pad
-              y: root.pad
-              width: parent.width - root.pad * 2
-              spacing: Style.space(6)
-
-              PanelSectionHeader {
-                text: strings.t("join.keyTitle")
-                foreground: root.fg
-                fontSize: Style.font.caption
-              }
-              TextField {
+              // ======================================= TAB: IDENTITY VAULT
+              Rectangle {
+                visible: root.view === "main" && root.activeTab === "vault"
                 width: parent.width
-                text: root.joinNsec
-                placeholderText: strings.t("identities.nsecPlaceholder")
-                password: true
-                revealed: root.revealSecret
-                foreground: root.fg
-                verticalPadding: Style.space(4)
-                onTextChanged: root.joinNsec = text
-                onAccepted: root.submitJoin()
-              }
-              Row {
-                spacing: Style.space(6)
-                Button {
-                  text: root.revealSecret ? strings.t("identities.hide") : strings.t("identities.reveal")
-                  foreground: root.fg
-                  bordered: true
-                  fontSize: Style.font.caption
-                  horizontalPadding: Style.space(8)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.revealSecret = !root.revealSecret
+                height: vaultCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: vaultCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    PlainText {
+                      text: "Identity Vault (" + root.identities.length + ")"
+                      color: root.fg
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.subtitle
+                      font.bold: true
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Item { width: Math.max(0, parent.width - Style.space(340)); height: 1 }
+
+                    Button {
+                      text: "+ Add Signer"
+                      bordered: true
+                      onClicked: root.openView("add")
+                    }
+                  }
+
+                  Repeater {
+                    model: root.identities
+
+                    delegate: Rectangle {
+                      width: parent.width
+                      height: idRow.implicitHeight + Style.space(18)
+                      radius: Style.space(8)
+                      color: root.bgBase
+                      border.width: 1
+                      border.color: (root.activeSigner && root.activeSigner.pubkey === modelData.pubkey)
+                        ? root.cyan
+                        : root.borderSubtle
+
+                      Row {
+                        id: idRow
+                        anchors.fill: parent
+                        anchors.margins: Style.space(10)
+                        spacing: Style.space(10)
+
+                        Column {
+                          width: Math.max(Style.space(180), parent.width - Style.space(330))
+                          spacing: Style.space(2)
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          Row {
+                            spacing: Style.space(6)
+                            PlainText {
+                              text: modelData.label || "Unnamed Signer"
+                              color: root.fg
+                              font.family: Style.font.family
+                              font.pixelSize: Style.font.body
+                              font.bold: true
+                            }
+                            Rectangle {
+                              visible: modelData.isDefault === true
+                              height: Style.space(18)
+                              width: Style.space(66)
+                              radius: Style.space(9)
+                              color: Commons.Util.alpha(root.violet, 0.22)
+                              border.width: 1
+                              border.color: root.violet
+                              PlainText {
+                                anchors.centerIn: parent
+                                text: "Sync Key"
+                                color: root.violet
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption - 2
+                                font.bold: true
+                              }
+                            }
+                          }
+
+                          PlainText {
+                            text: String(modelData.npub || "")
+                            color: root.muted
+                            font.family: Style.font.monospace || Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                            elide: Text.ElideMiddle
+                            width: parent.width
+                          }
+                        }
+
+                        Row {
+                          spacing: Style.space(6)
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          Button {
+                            text: "Post as"
+                            bordered: true
+                            onClicked: {
+                              root.composerPubkey = modelData.pubkey
+                              root.activeTab = "dashboard"
+                            }
+                          }
+                          Button {
+                            visible: modelData.isDefault !== true
+                            text: "Set Sync"
+                            bordered: true
+                            onClicked: root.request("identity.default", { pubkey: modelData.pubkey })
+                          }
+                          Button {
+                            text: "Rename"
+                            bordered: true
+                            onClicked: root.openRename(modelData)
+                          }
+                          Button {
+                            visible: root.identities.length > 1
+                            text: root.confirmDelete === modelData.pubkey ? "Confirm?" : "Delete"
+                            bordered: true
+                            foreground: root.urgent
+                            onClicked: {
+                              if (root.confirmDelete === modelData.pubkey) {
+                                root.request("identity.delete", { pubkey: modelData.pubkey })
+                                root.confirmDelete = ""
+                              } else {
+                                root.confirmDelete = modelData.pubkey
+                                deleteConfirmTimer.restart()
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
-                Button {
-                  text: strings.t("join.button")
-                  selected: true
-                  foreground: root.fg
-                  fontSize: Style.font.bodySmall
-                  horizontalPadding: Style.space(10)
-                  verticalPadding: Style.space(3)
-                  onClicked: root.submitJoin()
+              }
+
+              // ======================================= TAB: MESH & RELAYS
+              Rectangle {
+                visible: root.view === "main" && root.activeTab === "mesh"
+                width: parent.width
+                height: meshCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: meshCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(12)
+
+                  PlainText {
+                    text: "Mesh & Relay Configuration"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                  }
+
+                  Row {
+                    spacing: Style.space(8)
+                    Repeater {
+                      model: [
+                        { id: "auto", label: "Auto" },
+                        { id: "host", label: "Host" },
+                        { id: "join", label: "Join" },
+                        { id: "off",  label: "Off" }
+                      ]
+                      delegate: Button {
+                        text: modelData.label
+                        bordered: true
+                        foreground: root.relay.mode === modelData.id ? root.cyan : root.fg
+                        onClicked: root.request("relay.set", { mode: modelData.id })
+                      }
+                    }
+                    Button {
+                      text: root.relay.autoConnect ? "Auto-Connect: ON" : "Auto-Connect: OFF"
+                      bordered: true
+                      foreground: root.relay.autoConnect ? root.emerald : root.muted
+                      onClicked: root.request("relay.set", { autoConnect: !root.relay.autoConnect })
+                    }
+                  }
+
+                  Row {
+                    spacing: Style.space(8)
+                    Button { text: "Invite Another Desktop"; bordered: true; onClicked: root.openView("invite") }
+                    Button { text: "Join a Sync Group"; bordered: true; onClicked: root.openView("join") }
+                    Button { text: "Scan LAN"; bordered: true; onClicked: root.request("relay.discover") }
+                  }
+
+                  PlainText {
+                    visible: root.discovered.length > 0
+                    text: "Discovered LAN Relays"
+                    color: root.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
+
+                  Repeater {
+                    model: root.discovered
+                    delegate: Rectangle {
+                      width: parent.width
+                      height: Style.space(36)
+                      radius: Style.space(8)
+                      color: root.bgBase
+                      border.width: 1
+                      border.color: root.borderSubtle
+
+                      Row {
+                        anchors.fill: parent
+                        anchors.margins: Style.space(8)
+                        spacing: Style.space(8)
+                        PlainText {
+                          width: parent.width - Style.space(90)
+                          text: (modelData.device || "Desktop") + " · ws://" + modelData.address + ":" + modelData.port
+                          color: root.fg
+                          font.family: Style.font.monospace || Style.font.family
+                          font.pixelSize: Style.font.caption
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Button {
+                          text: "Join"
+                          bordered: true
+                          onClicked: root.request("relay.set", { mode: "join", url: "ws://" + modelData.address + ":" + modelData.port })
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              // ======================================= TAB: SHARED STORE
+              Rectangle {
+                visible: root.view === "main" && root.activeTab === "store"
+                width: parent.width
+                height: storeCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: storeCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  PlainText {
+                    text: "Look, Bar & Shared Store"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                  }
+
+                  Row {
+                    spacing: Style.space(8)
+                    Button { text: "Push Look & Feel"; bordered: true; onClicked: root.request("look.push") }
+                    Button { text: "Apply Remote Look"; bordered: true; onClicked: root.request("look.apply") }
+                    Button { text: "Apply Bar Layout"; bordered: true; onClicked: root.request("bar.apply") }
+                  }
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+                    TextField {
+                      width: Style.space(220)
+                      placeholderText: "Device name"
+                      text: root.deviceNameDraft
+                      onTextChanged: root.deviceNameDraft = text
+                    }
+                    Button {
+                      text: "Save Device Name"
+                      bordered: true
+                      onClicked: {
+                        if (root.deviceNameDraft.trim()) {
+                          root.request("device.setName", { name: root.deviceNameDraft.trim() })
+                          root.deviceNameDraft = ""
+                        }
+                      }
+                    }
+                  }
+
+                  PlainText {
+                    text: "Blossom Storage: " + (root.blossom.count || 0) + " blobs · " + root.formatBytes(root.blossom.bytes || 0)
+                    color: root.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+              }
+
+              // ======================================= SUBVIEW: ADD SIGNER
+              Rectangle {
+                visible: root.view === "add"
+                width: parent.width
+                height: addCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: addCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  PlainText {
+                    text: "Generate New Signer"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+                    TextField {
+                      width: parent.width - Style.space(140)
+                      placeholderText: "Label (e.g. Work Key)"
+                      text: root.generateLabel
+                      onTextChanged: root.generateLabel = text
+                      onAccepted: root.submitGenerate()
+                    }
+                    Button { text: "Generate"; bordered: true; onClicked: root.submitGenerate() }
+                  }
+
+                  PlainText {
+                    text: "Import Existing nsec"
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+                  TextField {
+                    width: parent.width
+                    placeholderText: "nsec1..."
+                    echoMode: TextInput.Password
+                    text: root.addNsec
+                    onTextChanged: root.addNsec = text
+                  }
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+                    TextField {
+                      width: parent.width - Style.space(140)
+                      placeholderText: "Label (optional)"
+                      text: root.importLabel
+                      onTextChanged: root.importLabel = text
+                      onAccepted: root.submitImport()
+                    }
+                    Button { text: "Import"; bordered: true; onClicked: root.submitImport() }
+                  }
+                }
+              }
+
+              // ======================================= SUBVIEW: INVITE
+              Rectangle {
+                visible: root.view === "invite"
+                width: parent.width
+                height: inviteCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: inviteCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  PlainText {
+                    text: "Share this sync key with your other Omarchy desktop:"
+                    color: root.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                  }
+                  PlainText {
+                    width: parent.width
+                    text: root.inviteInfo && root.inviteInfo.npub ? "npub: " + root.inviteInfo.npub : ""
+                    color: root.fg
+                    font.family: Style.font.monospace || Style.font.family
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WrapAnywhere
+                  }
+                  Row {
+                    spacing: Style.space(8)
+                    Button {
+                      text: root.copiedKey === "inviteNsec" ? "Copied!" : "Copy Sync nsec"
+                      bordered: true
+                      onClicked: if (root.inviteInfo && root.inviteInfo.nsec) root.copyWithFeedback("inviteNsec", root.inviteInfo.nsec)
+                    }
+                    Button {
+                      visible: !!(root.inviteInfo && root.inviteInfo.relayUrl)
+                      text: root.copiedKey === "inviteUrl" ? "Copied!" : "Copy Relay URL"
+                      bordered: true
+                      onClicked: if (root.inviteInfo && root.inviteInfo.relayUrl) root.copyWithFeedback("inviteUrl", root.inviteInfo.relayUrl)
+                    }
+                  }
+                }
+              }
+
+              // ======================================= SUBVIEW: JOIN
+              Rectangle {
+                visible: root.view === "join"
+                width: parent.width
+                height: joinCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: joinCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  TextField {
+                    width: parent.width
+                    placeholderText: "Sync nsec1... from host desktop"
+                    echoMode: TextInput.Password
+                    text: root.joinNsec
+                    onTextChanged: root.joinNsec = text
+                  }
+                  TextField {
+                    width: parent.width
+                    placeholderText: "Optional relay URL (ws://192.168.x.x:7777)"
+                    text: root.urlDraft
+                    onTextChanged: root.urlDraft = text
+                    onAccepted: root.submitJoin()
+                  }
+                  Button { text: "Join Sync Group"; bordered: true; onClicked: root.submitJoin() }
+                }
+              }
+
+              // ======================================= SUBVIEW: RENAME
+              Rectangle {
+                visible: root.view === "rename"
+                width: parent.width
+                height: renameCol.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: renameCol
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  TextField {
+                    width: parent.width
+                    placeholderText: "New signer label"
+                    text: root.renameLabel
+                    onTextChanged: root.renameLabel = text
+                    onAccepted: root.submitRename()
+                  }
+                  Button { text: "Save Label"; bordered: true; onClicked: root.submitRename() }
                 }
               }
             }
           }
-
-          PlainText {
-            width: parent.width
-            text: strings.t("join.note")
-            color: root.faint
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
-        }
-
-        // ============================================================ rename
-        Column {
-          width: parent.width
-          visible: root.view === "rename"
-          spacing: root.gap
-
-          PlainText {
-            width: parent.width
-            text: strings.t("identities.renameIntro")
-            color: root.muted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
-          TextField {
-            width: parent.width
-            text: root.renameLabel
-            placeholderText: strings.t("identities.labelPlaceholder")
-            foreground: root.fg
-            verticalPadding: Style.space(4)
-            onTextChanged: root.renameLabel = text
-            onAccepted: root.submitRename()
-          }
-
-          Row {
-            spacing: Style.space(6)
-            Button {
-              text: strings.t("identities.save")
-              selected: true
-              foreground: root.fg
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.space(10)
-              verticalPadding: Style.space(3)
-              onClicked: root.submitRename()
-            }
-            Button {
-              text: strings.t("identities.cancel")
-              foreground: root.muted
-              bordered: true
-              fontSize: Style.font.caption
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(3)
-              onClicked: root.back()
-            }
-          }
-        }
-      }
-    }
-
-    // Thin scroll indicator when content overflows
-    Rectangle {
-      x: flick.width - width
-      y: (flick.height - height) * Math.max(0, Math.min(1,
-        flick.contentY / Math.max(1, flick.contentHeight - flick.height)))
-      width: Style.space(3)
-      height: Math.max(Style.space(16), flick.height * flick.height / Math.max(1, flick.contentHeight))
-      radius: width / 2
-      color: root.faint
-      visible: flick.contentHeight > flick.height + 1
-    }
-
-    // Sticky footer
-    PanelSeparator {
-      visible: root.view === "main"
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.bottom: footerItem.top
-      anchors.bottomMargin: Style.space(6)
-      foreground: root.fg
-    }
-
-    Item {
-      id: footerItem
-      visible: root.view === "main"
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.bottom: parent.bottom
-      height: footerRow.implicitHeight
-
-      Row {
-        id: footerRow
-        width: parent.width
-        spacing: Style.space(6)
-
-        PlainText {
-          width: Math.max(0, parent.width - syncNowButton.width - Style.space(6))
-          text: root.lastSyncLabel()
-          color: root.faint
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          elide: Text.ElideRight
-          anchors.verticalCenter: parent.verticalCenter
-        }
-
-        Button {
-          id: syncNowButton
-          text: strings.t("sync.now")
-          iconText: "󰑓"
-          foreground: root.fg
-          bordered: true
-          fontSize: Style.font.caption
-          iconSize: Style.font.caption
-          horizontalPadding: Style.space(8)
-          verticalPadding: Style.space(3)
-          onClicked: root.request("sync.now")
         }
       }
     }

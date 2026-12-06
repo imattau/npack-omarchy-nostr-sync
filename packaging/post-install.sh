@@ -56,6 +56,11 @@ if ! omarchy plugin enable "$plugin_id" --section right; then
 elif [[ "$was_installed" -eq 1 ]]; then
   echo "Refreshed and restarted $plugin_id."
 fi
+if omarchy-shell shell ping >/dev/null 2>&1; then
+  if ! omarchy restart shell >/dev/null 2>&1; then
+    echo "npack-omarchy-nostr-sync: could not restart Omarchy shell automatically; run 'omarchy restart shell' when ready." >&2
+  fi
+fi
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ufw 2>/dev/null; then
   if [[ -r /etc/ufw/user.rules ]] && ! grep -q -- "--dport 7777" /etc/ufw/user.rules; then
     echo "npack-omarchy-nostr-sync: ufw is active and port 7777/tcp is not open." >&2
