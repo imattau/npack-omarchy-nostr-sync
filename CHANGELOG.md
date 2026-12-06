@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.3
+
+- A terminal running a program the capture does not recognise (for example an agent CLI under the `org.omarchy.agent` window) is now recorded as a plain terminal in its working directory, so resume reopens it instead of skipping it as "not a terminal".
+
 ## 0.9.2
 
 - Fix: the periodic session push skipped an unchanged session even when the plugin had been updated, so an updated desktop never published its new version and diagnostics. The plugin version now counts as a change.
