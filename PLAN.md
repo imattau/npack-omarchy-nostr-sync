@@ -84,12 +84,28 @@ Not built yet:
       transcripts (large, private) vs. start fresh with a handoff note.
 - [ ] ncc-browser tabs; Hyprland window geometry/ordering.
 
+## Phase 1b: optional git transport for repo state (ngit / NIP-34)
+
+Research note, not built. ngit = git over Nostr (NIP-34, draft): repo state in
+Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
+- [ ] If `ngit`/`git-remote-nostr` is present and the repo has a `nostr://`
+      remote: session push commits WIP (incl. untracked) to
+      `refs/heads/wip/<device>` and pushes it; resume fetches and applies.
+      No 8 MB cap, real history, works off-LAN. Fall back to the Blossom
+      handoff otherwise.
+- Constraints: repos are public by default, so never for the vault/sessions/
+  drops; NIP-34 is a draft; adds a Rust binary and third-party Grasp servers.
+
 ## Phase 2: Machine parity
 
 - Manifests for `pacman -Qqe`, foreign packages, webapps, custom themes, fonts.
 - Panel shows "Missing here: N" with a reviewable list and an Install button.
   Never installs automatically.
 - Machine profiles (laptop/desktop) with per-profile exclusions.
+- Git-backed config history: a local git repo of synced config (not secrets)
+  replaces the 5-snapshot limit; gives unlimited undo, diffs, and the merge
+  base for three-way merge after offline divergence. Optional ngit mirror only
+  for non-secret parts.
 - Manifest-driven dotfiles, diff preview, merge instead of overwrite, per-host
   sections for monitors/input/GPU.
 
