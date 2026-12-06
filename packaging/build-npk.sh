@@ -39,8 +39,8 @@ install -m 0644 \
 
 install -m 0644 "$repo_root/i18n/en.json" "$plugin/i18n/"
 
-for file in agents discovery engine look nostr relay state sync-daemon ws; do
-  install -m 0644 "$repo_root/daemon/$file.mjs" "$plugin/daemon/$file.mjs"
+for file in "$repo_root"/daemon/*.mjs; do
+  install -m 0644 "$file" "$plugin/daemon/$(basename "$file")"
 done
 install -m 0755 "$repo_root/daemon/run.sh" "$plugin/daemon/run.sh"
 
