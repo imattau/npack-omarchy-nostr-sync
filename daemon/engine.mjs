@@ -851,7 +851,7 @@ export class SyncEngine {
     } else if (docId.startsWith("clipboard:")) {
       // Never stored or replayed: written to the clipboard once, and only if it is fresh and safe.
       if (this.config.clipboard.receive && this.clipboardApply
-          && clipboardShouldApply({ payload, selfDevice: this.config.deviceName, lastText: this.lastClipboard })) {
+          && clipboardShouldApply({ payload, selfDevice: this.selfId(), lastText: this.lastClipboard })) {
         this.lastClipboard = payload.text;
         this.clipboardApply(payload.text);
         this.log(`clipboard received from ${device || "another desktop"} (${payload.text.length} chars)`);
@@ -859,22 +859,24 @@ export class SyncEngine {
     } else if (docId.startsWith("inventory:")) {
       if (this.config.sync.inventory && payload && typeof payload === "object" && payload.v === INVENTORY_VERSION
           && typeof payload.device === "string" && payload.packages && Array.isArray(payload.packages.native)) {
-        const prev = this.config.inventory.devices[payload.device];
+        const key = this.keyOf(payload);
+        const prev = this.config.inventory.devices[key];
         if (!prev || updatedAt >= (prev.capturedAt || 0)) {
           this.inventoryDocsCache.set(docId, { payload, updatedAt });
-          this.config.inventory.devices[payload.device] = payload;
+          this.config.inventory.devices[key] = payload;
           needsSave = true;
         }
       }
     } else if (docId.startsWith("session:")) {
       if (this.config.sync.session && payload && typeof payload === "object" && payload.v === SESSION_VERSION
           && typeof payload.device === "string" && Array.isArray(payload.windows)) {
-        const prev = this.config.session.devices[payload.device];
+        const key = this.keyOf(payload);
+        const prev = this.config.session.devices[key];
         if (!prev || updatedAt >= (prev.capturedAt || 0)) {
           this.sessionDocsCache.set(docId, { payload, updatedAt });
-          this.config.session.devices[payload.device] = payload;
+          this.config.session.devices[key] = payload;
           needsSave = true;
-          if (payload.device !== this.config.deviceName) this.onSessionReceived?.(payload);
+          if (!this.isSelf(payload)) this.onSessionReceived?.(payload);
         }
       }
     } else if (docId.startsWith("handoff:")) {
@@ -2217,6 +2219,20 @@ export class SyncEngine {
     return { ok: true, handoff: payload };
   }
 
+  // Desktops are told apart by machine key: two can share a device name.
+  selfId() { return this.config.machine.pubkey; }
+  keyOf(p) { return p.deviceId || p.device; }
+  isSelf(p) { return p.deviceId ? p.deviceId === this.selfId() : p.device === this.config.deviceName; }
+  docSuffix() { return `${safePart(this.config.deviceName)}-${this.selfId().slice(0, 6)}`; }
+  /** Name shown to the user; a short id is added when another known desktop has the same name. */
+  labelOf(p, all) {
+    const same = all.filter((o) => o.device === p.device).length > 1;
+    return same && p.deviceId ? `${p.device} (${p.deviceId.slice(0, 4)})` : p.device;
+  }
+  matchesDevice(p, arg, all) {
+    return arg === p.device || arg === this.labelOf(p, all) || (!!p.deviceId && arg.length >= 4 && p.deviceId.startsWith(arg));
+  }
+
   /** Capture what is open on this desktop and publish it as this device's session. */
   async pushSession(note = "", deps = {}) {
     if (!this.config.sync.session) return { ok: false, error: "Session sync is turned off." };
@@ -2236,10 +2252,10 @@ export class SyncEngine {
         }
       }
     }
-    const payload = { ...captured, device, note: String(note || "").slice(0, 240) };
-    const docId = `session:${safePart(device)}`;
+    const payload = { ...captured, device, deviceId: this.selfId(), note: String(note || "").slice(0, 240) };
+    const docId = `session:${this.docSuffix()}`;
     this.sessionDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
-    this.config.session.devices[device] = payload;
+    this.config.session.devices[this.selfId()] = payload;
     this.persist();
     const published = this.publishNow(docId, payload, captured.capturedAt);
     this.changed();
@@ -2259,7 +2275,7 @@ export class SyncEngine {
     clearTimeout(this.clipboardTimer);
     this.clipboardTimer = setTimeout(() => {
       this.lastClipboardPublish = Date.now();
-      this.publishNow(`clipboard:${this.config.deviceName}`, { text, at: Date.now(), device: this.config.deviceName }, this.clock.tick());
+      this.publishNow(`clipboard:${this.docSuffix()}`, { text, at: Date.now(), device: this.config.deviceName, deviceId: this.selfId() }, this.clock.tick());
     }, wait);
     this.clipboardTimer.unref?.();
     return "";
@@ -2270,14 +2286,14 @@ export class SyncEngine {
     if (!this.config.sync.inventory) return { ok: false, error: "Inventory sync is turned off." };
     const captured = await captureInventory({ home: homedir(), ...deps });
     const device = this.config.deviceName;
-    const payload = { ...captured, device };
-    const docId = `inventory:${safePart(device)}`;
-    const prev = this.config.inventory.devices[device];
+    const payload = { ...captured, device, deviceId: this.selfId() };
+    const docId = `inventory:${this.docSuffix()}`;
+    const prev = this.config.inventory.devices[this.selfId()];
     // Re-publishing an unchanged inventory only churns the relay.
     const same = prev && JSON.stringify([prev.packages, prev.webapps, prev.themes]) === JSON.stringify([payload.packages, payload.webapps, payload.themes]);
     if (same) return { ok: true, unchanged: true, inventory: prev };
     this.inventoryDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
-    this.config.inventory.devices[device] = payload;
+    this.config.inventory.devices[this.selfId()] = payload;
     this.persist();
     this.publishNow(docId, payload, captured.capturedAt);
     this.changed();
@@ -2287,12 +2303,12 @@ export class SyncEngine {
   /** What another desktop has that this one lacks, after this desktop's profile exclusions. */
   async inventoryDiff(device = "", deps = {}) {
     const all = Object.values(this.config.inventory.devices);
-    const mine = this.config.inventory.devices[this.config.deviceName] || (await captureInventory({ home: homedir(), ...deps }));
-    const pool = device ? all.filter((i) => i.device === device) : all.filter((i) => i.device !== this.config.deviceName);
+    const mine = this.config.inventory.devices[this.selfId()] || (await captureInventory({ home: homedir(), ...deps }));
+    const pool = device ? all.filter((i) => this.matchesDevice(i, device, all)) : all.filter((i) => !this.isSelf(i));
     const source = pool.sort((a, b) => b.capturedAt - a.capturedAt)[0];
     if (!source) return { ok: false, error: device ? `No inventory from "${device}".` : "No inventory from another desktop yet." };
     const diff = diffInventory(mine, source, this.config.profile.exclude);
-    return { ok: true, from: source.device, capturedAt: source.capturedAt, defaultsKnown: source.defaultsKnown !== false, diff, empty: diffIsEmpty(diff) };
+    return { ok: true, from: this.labelOf(source, all), capturedAt: source.capturedAt, defaultsKnown: source.defaultsKnown !== false, diff, empty: diffIsEmpty(diff) };
   }
 
   /**
@@ -2320,10 +2336,11 @@ export class SyncEngine {
 
   /** Sessions known to this desktop, newest first; the local device is flagged. */
   listSessions() {
-    return Object.values(this.config.session.devices)
+    const all = Object.values(this.config.session.devices);
+    return all
       .map((s) => ({
-        device: s.device,
-        local: s.device === this.config.deviceName,
+        device: this.labelOf(s, all),
+        local: this.isSelf(s),
         capturedAt: s.capturedAt,
         note: s.note || "",
         windows: s.windows.length,
@@ -2335,7 +2352,7 @@ export class SyncEngine {
   /** Plan (and optionally launch) another device's session here. */
   async resumeSession(device = "", { dryRun = false, deps = {} } = {}) {
     const all = Object.values(this.config.session.devices);
-    const pool = device ? all.filter((s) => s.device === device) : all.filter((s) => s.device !== this.config.deviceName);
+    const pool = device ? all.filter((s) => this.matchesDevice(s, device, all)) : all.filter((s) => !this.isSelf(s));
     const session = pool.sort((a, b) => b.capturedAt - a.capturedAt)[0];
     if (!session) {
       return { ok: false, error: device ? `No session from "${device}".` : "No session from another desktop yet." };

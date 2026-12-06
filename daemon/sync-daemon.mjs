@@ -269,8 +269,9 @@ function statusSnapshot() {
     hasBlob: !!item.blob,
   }));
   snapshot.sessions = engine ? engine.listSessions() : [];
-  snapshot.inventories = Object.values(config.inventory?.devices || {}).map((i) => ({
-    device: i.device, local: i.device === config.deviceName, capturedAt: i.capturedAt,
+  const invAll = Object.values(config.inventory?.devices || {});
+  snapshot.inventories = invAll.map((i) => ({
+    device: engine.labelOf(i, invAll), local: engine.isSelf(i), capturedAt: i.capturedAt,
     packages: i.packages.native.length + i.packages.aur.length, webapps: i.webapps.length, themes: i.themes.length,
   }));
   snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
@@ -280,11 +281,11 @@ function statusSnapshot() {
   snapshot.mirrors = engine ? engine.mirrorStatus() : [];
   snapshot.storeConflicts = Object.keys(config.storeConflicts || {});
   {
-    const mine = config.inventory?.devices?.[config.deviceName];
+    const mine = config.inventory?.devices?.[config.machine.pubkey];
     snapshot.parity = mine
-      ? Object.values(config.inventory.devices).filter((i) => i.device !== config.deviceName).map((i) => {
+      ? invAll.filter((i) => !engine.isSelf(i)).map((i) => {
           const d = diffInventory(mine, i, config.profile.exclude);
-          return { device: i.device, packages: d.packages.native.length + d.packages.aur.length, webapps: d.webapps.length, themes: d.themes.length };
+          return { device: engine.labelOf(i, invAll), packages: d.packages.native.length + d.packages.aur.length, webapps: d.webapps.length, themes: d.themes.length };
         })
       : [];
   }
@@ -823,8 +824,9 @@ async function handleCommand(command) {
         return { id, ...(await engine.pushInventory()) };
       }
       case "inventory.list": {
-        const list = Object.values(config.inventory.devices).map((i) => ({
-          device: i.device, local: i.device === config.deviceName, capturedAt: i.capturedAt,
+        const invList = Object.values(config.inventory.devices);
+        const list = invList.map((i) => ({
+          device: engine.labelOf(i, invList), local: engine.isSelf(i), capturedAt: i.capturedAt,
           packages: i.packages.native.length, aur: i.packages.aur.length, webapps: i.webapps.length, themes: i.themes.length,
         }));
         return { id, ok: true, data: { inventories: list } };
@@ -902,7 +904,9 @@ async function handleCommand(command) {
         return { id, ok: true, data: { sessions: engine.listSessions() } };
       }
       case "session.show": {
-        const s = engine.config.session.devices[String(command.device || "")];
+        const allS = Object.values(engine.config.session.devices);
+        const want = String(command.device || "");
+        const s = allS.find((x) => engine.matchesDevice(x, want, allS));
         return s ? { id, ok: true, data: { session: s } } : { id, ok: false, error: "No such session." };
       }
       case "session.resume": {
@@ -1200,11 +1204,11 @@ async function startControl() {
  * user just unlocked ("welcome back").
  */
 async function offerSession(session, { welcomeBack = false } = {}) {
-  if (!session || session.device === config.deviceName) return;
+  if (!session || engine.isSelf(session)) return;
   if (config.notify.sessions === false) return;
-  if ((sessionNotified.get(session.device) || 0) >= session.capturedAt) return;
+  if ((sessionNotified.get(engine.keyOf(session)) || 0) >= session.capturedAt) return;
   if (!welcomeBack && Date.now() - session.capturedAt > SESSION_FRESH_MS) return;
-  sessionNotified.set(session.device, session.capturedAt);
+  sessionNotified.set(engine.keyOf(session), session.capturedAt);
   const terminals = session.windows.reduce((n, w) => n + (w.procs?.length || 0), 0);
   const choice = await notifyWithActions({
     title: welcomeBack ? `Welcome back. Continue from ${session.device}?` : `Continue from ${session.device}?`,
@@ -1212,7 +1216,7 @@ async function offerSession(session, { welcomeBack = false } = {}) {
     actions: [{ id: "continue", label: "Continue" }],
   });
   if (choice === "continue") {
-    const result = await engine.resumeSession(session.device);
+    const result = await engine.resumeSession(session.deviceId || session.device);
     log(`session resume from ${session.device}: ${result.ok ? "ok" : result.error}`);
   }
 }
@@ -1249,7 +1253,7 @@ function applySessionAutomation() {
   if (process.env.OMARCHY_SYNC_NO_WATCHERS === "1") return;
   const welcomeBack = () => {
     const newest = Object.values(config.session.devices)
-      .filter((s) => s.device !== config.deviceName && s.capturedAt > (config.session.lastResumedAt || 0))
+      .filter((s) => !engine.isSelf(s) && s.capturedAt > (config.session.lastResumedAt || 0))
       .sort((a, b) => b.capturedAt - a.capturedAt)[0];
     if (newest) offerSession(newest, { welcomeBack: true });
   };
