@@ -202,6 +202,10 @@ Item {
     root.renameTarget = String(identity.pubkey || "")
     root.renameLabel = String(identity.label || "")
     root.openView("rename")
+    Qt.callLater(function() {
+      renameInput.forceActiveFocus()
+      renameInput.selectAll()
+    })
   }
 
   function signerNip65Relays(pubkey) {
@@ -499,12 +503,13 @@ Item {
   }
 
   // ----------------------------------------------------------------- UI Shell
-  PopupCard {
+  KeyboardPanel {
     id: popup
     anchorItem: root.anchorItem
     bar: root.bar
     owner: root
     open: root.open
+    padding: 0
     contentWidth: popup.fittedContentWidth(Style.space(980))
     contentHeight: popup.fittedContentHeight(Style.space(660), Style.space(760))
 
@@ -2409,8 +2414,12 @@ Item {
                   spacing: Style.space(10)
 
                   TextField {
+                    id: renameInput
                     width: parent.width
                     placeholderText: "New signer label"
+                    foreground: root.fg
+                    accent: root.cyan
+                    focus: root.view === "rename"
                     text: root.renameLabel
                     onTextChanged: root.renameLabel = text
                     onAccepted: root.submitRename()
