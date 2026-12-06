@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- Desktops are identified by machine key, not device name. Two desktops with the same name (a common default) no longer overwrite each other's sessions, inventory or clipboard, and are shown with a short id.
+
 ## 0.8.0
 
 Seamless machine swapping (see PLAN.md for the full list and known limits).

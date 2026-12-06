@@ -34,7 +34,7 @@ export function refusal(text, mimeTypes = []) {
 
 /** Whether an incoming clip should be written to this clipboard. */
 export function shouldApply({ payload, now = Date.now(), selfDevice, lastText }) {
-  if (!payload || typeof payload.text !== "string" || payload.device === selfDevice) return false;
+  if (!payload || typeof payload.text !== "string" || (payload.deviceId || payload.device) === selfDevice) return false;
   if (!Number.isFinite(payload.at) || now - payload.at > FRESH_MS || payload.at - now > 60_000) return false;
   if (payload.text === lastText) return false;
   return refusal(payload.text) === "";
