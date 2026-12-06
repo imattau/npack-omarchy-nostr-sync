@@ -215,6 +215,8 @@ export function migrateConfig(input) {
   config.conflicts.agent = ["default", "claude", "codex", "opencode"].includes(config.conflicts.agent) ? config.conflicts.agent : "default";
   config.inventory = { devices: {}, ...(config.inventory || {}) };
   if (!config.inventory.devices || typeof config.inventory.devices !== "object") config.inventory.devices = {};
+  // Entries from before desktops were identified by machine key cannot be told apart from this one: drop them.
+  for (const [k, v] of Object.entries(config.inventory.devices)) if (!/^[0-9a-f]{64}$/.test(v?.deviceId || "")) delete config.inventory.devices[k];
   config.profile = { tags: [], exclude: { packages: [], webapps: [], themes: [], includeSystem: false }, ...(config.profile || {}) };
   const ex = config.profile.exclude && typeof config.profile.exclude === "object" ? config.profile.exclude : {};
   config.profile.exclude = {
@@ -234,6 +236,7 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
   config.session = { devices: {}, autoPush: false, lastResumedAt: 0, ...(config.session || {}) };
   if (!config.session.devices || typeof config.session.devices !== "object") config.session.devices = {};
+  for (const [k, v] of Object.entries(config.session.devices)) if (!/^[0-9a-f]{64}$/.test(v?.deviceId || "")) delete config.session.devices[k];
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
   config.storeConflicts = config.storeConflicts && typeof config.storeConflicts === "object" ? config.storeConflicts : {};

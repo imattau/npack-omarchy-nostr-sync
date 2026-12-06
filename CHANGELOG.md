@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2
+
+- Ignore and drop session/inventory documents that predate machine-key identity (they showed up as a second "local" desktop).
+
 ## 0.8.1
 
 - Desktops are identified by machine key, not device name. Two desktops with the same name (a common default) no longer overwrite each other's sessions, inventory or clipboard, and are shown with a short id.
