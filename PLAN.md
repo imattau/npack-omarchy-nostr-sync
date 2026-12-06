@@ -44,9 +44,11 @@ Sync today means "keep settings equal". Swapping machines also needs:
       instead of a fixed 4s retry loop.
 - [x] Reap orphaned `avahi-publish-service` (pidfile + cmdline check). Found one
       still advertising a dead relay under an old identity, parented to systemd.
-- [ ] npack activate script: swap the plugin folder atomically (rename old aside,
-      rename new in) so the shell never sees a missing or partial plugin. Lives
-      outside this repo (`~/.local/bin/npack-omarchy-nostr-sync-activate`).
+- [x] npack activate / post-install: atomic swap (`mv --exchange -T`, falling back
+      to move-aside with rollback) and build+validate the replacement *before*
+      touching the live copy (previously a failed copy/validate after `rm -rf`
+      left no plugin). Sources and sandbox tests in `packaging/` (`./test.sh`).
+      The npack package must ship these for the fix to survive `npack update`.
 - [ ] Debounce: make the daemon tolerate a Service recreate within ~2s instead of
       a full stop/start (relay, avahi and discovery all drop and re-form).
 - [ ] "Applied look from <device>. Undo" notification backed by snapshots.
