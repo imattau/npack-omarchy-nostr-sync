@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.7
+
+- Install plan skips a package that conflicts with one already installed on this desktop (for example `chatgpt-bin` vs the ChatGPT desktop app, which both provide `chatgpt`), and says why, instead of failing the install.
+
 ## 0.8.6
 
 - Install plan: one command per package, so one unavailable or conflicting package no longer fails the whole batch (it used to: `target not found` on a single package aborted all eight). Each package is routed by where THIS desktop can get it (repo, AUR, or neither, which is shown as skipped), and the terminal ends with a list of what failed.

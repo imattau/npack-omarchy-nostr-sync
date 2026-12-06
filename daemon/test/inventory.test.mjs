@@ -111,3 +111,25 @@ test("a failing package does not stop the rest, and the terminal says which fail
   assert.match(out, /Failed \(the rest were installed\): bad/);
   assert.equal(execFileSync("cat", [join(dir, "installed")]).toString().trim(), "one\ntwo");
 });
+
+test("a package that conflicts with something already installed is skipped with the reason", async () => {
+  const { parsePackageInfo, blockingPackage } = await import("../inventory.mjs");
+  const installed = parsePackageInfo(`Name            : openai-codex-desktop
+Provides        : chatgpt
+Conflicts With  : chatgpt
+
+Name            : ripgrep
+Provides        : None
+Conflicts With  : None
+`);
+  const chat = parsePackageInfo(`Name : chatgpt-bin\nProvides : chatgpt\nConflicts With : chatgpt\n`)[0];
+  const rg = parsePackageInfo(`Name : ripgrep-all\nProvides : None\nConflicts With : None\n`)[0];
+  assert.equal(blockingPackage(chat, installed), "openai-codex-desktop");
+  assert.equal(blockingPackage(rg, installed), "");
+  // reverse direction: the installed package names the candidate
+  assert.equal(blockingPackage({ name: "chatgpt", provides: [], conflicts: [] }, installed), "openai-codex-desktop");
+  const plan = installPlan({ packages: { native: ["chatgpt-bin", "ripgrep-all"], aur: [] }, webapps: [], themes: [] },
+    { sources: { "chatgpt-bin": "aur", "ripgrep-all": "repo" }, blocked: { "chatgpt-bin": "openai-codex-desktop" } });
+  assert.deepEqual(plan.commands.map((c) => c.argv[1]), ["ripgrep-all"]);
+  assert.match(plan.rejected[0], /chatgpt-bin \(conflicts with openai-codex-desktop, which is installed here\)/);
+});
