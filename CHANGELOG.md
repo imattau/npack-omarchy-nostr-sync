@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.5
+
+- The install terminal falls back to a detached direct launch when Hyprland is unavailable (0.8.4 only used Hyprland and broke environments without it).
+
 ## 0.8.4
 
 - Fix: the terminal opened by "Review & install" closed itself after 5 seconds (the launcher was killed by a timeout). It is now launched through Hyprland like any other window.
