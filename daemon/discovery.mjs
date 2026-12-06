@@ -3,6 +3,38 @@
 
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+
+const PID_FILE = process.env.OMARCHY_SYNC_AVAHI_PID
+  || join(process.env.XDG_RUNTIME_DIR || "/tmp", "omarchy-nostr-sync-avahi.pid");
+
+/**
+ * The avahi-publish-service child outlives the daemon when the daemon is
+ * SIGKILLed (the shell does this when it replaces the service), and keeps
+ * advertising a relay that no longer exists. Remember the child's pid and
+ * reap a leftover one before publishing again. The cmdline check guards
+ * against pid reuse.
+ */
+export function reapStaleAvahiPublisher(pidFile = PID_FILE, log = () => {}) {
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(pidFile, "utf8").trim());
+  } catch {
+    return false;
+  }
+  try { unlinkSync(pidFile); } catch { /* already gone */ }
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    if (!cmd.includes("avahi-publish-service") || !cmd.includes("_omarchy-sync._tcp")) return false;
+    process.kill(pid, "SIGTERM");
+    log(`reaped stale avahi-publish-service (pid ${pid})`);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function exec(command, args, timeout = 12000) {
   return new Promise((resolve) => {
@@ -51,12 +83,14 @@ export class Discovery {
       `startedAt=${Number(this.startedAt) || Date.now()}`,
       `instance=${this.instanceId}`,
     ];
+    reapStaleAvahiPublisher(PID_FILE, this.log);
     try {
       this.publisher = spawn(
         "avahi-publish-service",
         ["--no-fail", String(name).slice(0, 60), "_omarchy-sync._tcp", String(port), ...txt],
         { stdio: ["ignore", "ignore", "pipe"] },
       );
+      try { writeFileSync(PID_FILE, String(this.publisher.pid), { mode: 0o600 }); } catch { /* best effort */ }
       this.publisher.stderr.on("data", (chunk) => {
         const line = String(chunk).trim();
         if (line) this.log(`avahi: ${line.slice(0, 300)}`);
@@ -97,6 +131,7 @@ export class Discovery {
       }
       this.publisher = null;
     }
+    try { unlinkSync(PID_FILE); } catch { /* none */ }
     this.publishKey = "";
   }
 

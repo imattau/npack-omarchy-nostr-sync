@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+plugin_id="lostcause.nostr-sync"
+source_dir="$(dirname "$(readlink -f "$0")")/../share/npack-omarchy-nostr-sync/plugin"
+plugins_dir="${HOME:?HOME is not set}/.config/omarchy/plugins"
+target="$plugins_dir/$plugin_id"
+
+if ! command -v omarchy >/dev/null 2>&1; then
+  echo "omarchy is not installed or omarchy is not on PATH" >&2
+  exit 1
+fi
+if ! command -v node >/dev/null 2>&1 && [[ ! -x /usr/bin/node ]]; then
+  echo "Node.js 20 or newer is required for the Nostr Sync daemon" >&2
+  exit 1
+fi
+if [[ ! -d "$source_dir" ]]; then
+  echo "npack plugin payload is missing: $source_dir" >&2
+  exit 1
+fi
+if [[ -e "$target" || -L "$target" ]]; then
+  if [[ ! -f "$target/.npack-managed" && "${1:-}" != "--force" ]]; then
+    echo "$target already exists and is not npack-managed; remove or rename it (or pass --force) before activating this npack copy" >&2
+    exit 1
+  fi
+fi
+
+atomic_replace() {
+  local stage=$1 target=$2
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
+    mv -T -- "$stage" "$target"
+    return
+  fi
+  # Single renameat2(RENAME_EXCHANGE): both names exist at every instant.
+  if mv --exchange -T -- "$stage" "$target" 2>/dev/null; then
+    rm -rf -- "$stage"
+    return
+  fi
+  # Older coreutils: move aside, move in, roll back if the second step fails.
+  local old
+  old=$(mktemp -u "$(dirname "$target")/.nostr-sync-old.XXXXXX")
+  mv -T -- "$target" "$old"
+  if ! mv -T -- "$stage" "$target"; then
+    mv -T -- "$old" "$target"
+    return 1
+  fi
+  rm -rf -- "$old"
+}
+
+mkdir -p "$plugins_dir"
+stage=$(mktemp -d "$plugins_dir/.npack-activate.XXXXXX")
+cleanup() { rm -rf -- "$stage"; }
+trap cleanup EXIT
+cp -a "$source_dir/." "$stage/"
+: > "$stage/.npack-managed"
+chmod +x "$stage/daemon/run.sh" "$stage/bin/omarchy-nostr-sync" "$stage/bin/omarchy-nostr-sync.mjs" 2>/dev/null || true
+omarchy plugin validate "$stage"
+# The old copy is only replaced once the new one has validated, and the
+# replacement is atomic, so a failed copy or validation leaves it untouched.
+atomic_replace "$stage" "$target"
+trap - EXIT
+
+omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+omarchy plugin enable "$plugin_id" --section right
+if omarchy-shell shell ping >/dev/null 2>&1; then
+  if ! omarchy restart shell >/dev/null 2>&1; then
+    echo "npack-omarchy-nostr-sync: could not restart Omarchy shell automatically; run 'omarchy restart shell' when ready." >&2
+  fi
+fi
+echo "Activated $plugin_id."

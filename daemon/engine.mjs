@@ -9,6 +9,8 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connectWebSocket } from "./ws.mjs";
@@ -45,6 +47,7 @@ import {
   readPortableMcpConfigs,
   applyPortableMcpConfig,
 } from "./ai-configs.mjs";
+import { captureSession, planResume, resumeSession, repoIsClean, fromPortablePath, claudeProjectDirName, SESSION_VERSION } from "./session.mjs";
 import { captureGitHandoff, applyGitHandoff, MAX_HANDOFF_HISTORY } from "./handoff.mjs";
 import {
   captureCustomTheme,
@@ -56,7 +59,16 @@ import {
   customThemeDir,
 } from "./dotfiles.mjs";
 import { saveSnapshot, listSnapshots, readSnapshot } from "./snapshots.mjs";
-import { sendDesktopNotification } from "./notify.mjs";
+import { sendDesktopNotification, notifyWithActions } from "./notify.mjs";
+import { ConfigHistory } from "./history.mjs";
+import { planDotfileApply } from "./dotmerge.mjs";
+import { aiResolve } from "./aiconflict.mjs";
+import { HybridClock, judgeStoreWrite } from "./hlc.mjs";
+import { Outbox } from "./outbox.mjs";
+import { refusal as clipboardRefusal, shouldApply as clipboardShouldApply } from "./clipboard.mjs";
+import { buildPairEvent, openPairEvent, parseNpub, npubOf, PAIR_KIND, PAIR_PREFIX } from "./pairing.mjs";
+import { RelayMirror, isMirrorUrl } from "./mirror.mjs";
+import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
 import {
   captureClipboard,
   writeClipboard,
@@ -120,6 +132,14 @@ export class SyncEngine {
     this.dotfileDocsCache = new Map();
     this.dropDocsCache = new Map();
     this.handoffDocsCache = new Map();
+    this.sessionDocsCache = new Map();
+    this.inventoryDocsCache = new Map();
+    this.mirrors = new Map();
+    this.clipboardApply = null; // set by the daemon: writes text to the local clipboard
+    this.lastClipboard = "";
+    this.outbox = new Outbox(paths?.outbox || "", { log: (m) => this.log(m) });
+    this.clock = new HybridClock({ last: Number(config.clock) || 0 });
+    this.history = paths?.history ? new ConfigHistory(paths.history) : null;
     this.aiConfigApplying = false;
     this.dotfileApplying = false;
     this.replicatingBlobs = false;
@@ -198,6 +218,7 @@ export class SyncEngine {
   start() {
     if (this.running) return;
     this.running = true;
+    this.outbox.load().then(() => this.syncMirrors());
     this.connect();
     // Give the desktop a moment to settle before the first look capture.
     setTimeout(() => {
@@ -251,6 +272,8 @@ export class SyncEngine {
     this.dotfilesTimer = null;
     this.presenceTimer = null;
     this.peers.clear();
+    for (const mirror of this.mirrors.values()) mirror.stop();
+    this.mirrors.clear();
     if (this.ws) {
       try {
         this.ws.close(1000, "engine stopping");
@@ -267,6 +290,147 @@ export class SyncEngine {
     this.peers.clear();
     this.synced = false;
     this.start();
+  }
+
+  /** NIP-42: prove we hold the group key, then re-send the subscription the relay refused. */
+  authEvent(challenge, url) {
+    const space = this.space();
+    if (!space || typeof challenge !== "string") return null;
+    // Desktops paired by npub prove themselves with their own machine key, so a revoked npub loses relay access.
+    const key = this.config.pairing?.useMachineAuth ? this.config.machine.nsec : space.nsec;
+    return finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [["relay", String(url || "")], ["challenge", challenge]], content: "" }, key);
+  }
+
+  answerAuth(ws, challenge, url) {
+    const event = this.authEvent(challenge, url);
+    if (!ws || !event) return;
+    // One answer and one re-subscribe per challenge; a relay that keeps refusing us must not make us loop.
+    if (ws.answeredChallenge === challenge) return;
+    ws.answeredChallenge = challenge;
+    ws.send(JSON.stringify(["AUTH", event]));
+    if (ws === this.ws && (ws.authRetries = (ws.authRetries || 0) + 1) <= 3) setTimeout(() => this.subscribe(), 300);
+  }
+
+  // ------------------------------------------------------------ pairing by npub
+
+  pairInfo() {
+    return {
+      npub: npubOf(this.config.machine.pubkey),
+      enforce: this.config.pairing.enforce === true,
+      devices: Object.entries(this.config.pairing.devices).map(([pubkey, d]) => ({ npub: npubOf(pubkey), name: d.name, addedAt: d.addedAt })),
+    };
+  }
+
+  /** Host side: allow this npub and hand it the group identity, wrapped to it. */
+  pairAdd(npub, name = "") {
+    const pubkey = parseNpub(npub);
+    if (!pubkey) return { ok: false, error: "That is not a valid npub." };
+    if (pubkey === this.config.machine.pubkey) return { ok: false, error: "That is this desktop's own npub." };
+    const identity = findIdentity(this.config, this.config.defaultIdentity);
+    if (!identity) return { ok: false, error: "No group identity to share." };
+    if (!(this.ws && this.connected) && ![...this.mirrors.values()].some((m) => m.connected)) return { ok: false, error: "Not connected to a relay, so the wrap cannot be published." };
+    const event = buildPairEvent({ hostNsec: this.config.machine.nsec, devicePubkey: pubkey, identity, hostDevice: this.config.deviceName });
+    this.config.pairing.devices[pubkey] = { name: String(name || "new desktop").slice(0, 60), addedAt: Date.now() };
+    this.persist();
+    if (this.ws && this.connected) this.ws.send(JSON.stringify(["EVENT", event]));
+    for (const mirror of this.mirrors.values()) mirror.send(event);
+    this.changed();
+    return { ok: true, npub: npubOf(pubkey), host: npubOf(this.config.machine.pubkey) };
+  }
+
+  /**
+   * Cut a paired desktop off the relay. It keeps the group key it already has, so this stops
+   * relay access and future pairing, not decryption of ciphertext it can still reach elsewhere.
+   */
+  pairRevoke(npub) {
+    const pubkey = parseNpub(npub);
+    if (!pubkey || !this.config.pairing.devices[pubkey]) return { ok: false, error: "No paired desktop with that npub." };
+    delete this.config.pairing.devices[pubkey];
+    this.persist();
+    this.changed();
+    return { ok: true, enforce: this.config.pairing.enforce === true };
+  }
+
+  /** Joining side: wait for the host named by `hostNpub` to add our npub, then take the group identity. */
+  async pairJoin(url, hostNpub, timeoutMs = 120000) {
+    const hostPubkey = parseNpub(hostNpub);
+    if (!hostPubkey) return { ok: false, error: "That is not a valid host npub." };
+    if (!/^wss?:\/\/[^\s]{1,300}$/.test(String(url || ""))) return { ok: false, error: "Use the host relay's ws:// URL." };
+    const me = this.config.machine;
+    const ws = await connectWebSocket(url).catch((error) => { throw new Error(`could not reach ${url}: ${error.message}`); });
+    return await new Promise((resolve) => {
+      const done = (result) => { clearTimeout(timer); clearInterval(retry); try { ws.close(1000, "paired"); } catch { /* closed */ } resolve(result); };
+      const timer = setTimeout(() => done({ ok: false, error: "Timed out: run `pair add` for this desktop's npub on the host, then try again." }), timeoutMs);
+      const subscribe = () => { try { ws.send(JSON.stringify(["REQ", "pair", { kinds: [PAIR_KIND], authors: [hostPubkey], "#p": [me.pubkey] }])); } catch { /* closed */ } };
+      // The host may not have added us yet: ask again every few seconds. The relay re-prompts for auth at most every 2 s.
+      const retry = setInterval(subscribe, 3000);
+      ws.on("message", (raw) => {
+        let message;
+        try { message = JSON.parse(raw); } catch { return; }
+        if (message[0] === "AUTH") {
+          // Not yet in the group: authenticate as ourselves, which the host allowed when it added our npub.
+          const event = finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [["relay", url], ["challenge", String(message[1])]], content: "" }, me.nsec);
+          ws.send(JSON.stringify(["AUTH", event]));
+          setTimeout(subscribe, 300);
+          return;
+        }
+        if (message[0] !== "EVENT") return;
+        const payload = openPairEvent({ event: eventFromFrame(message), myNsec: me.nsec, hostPubkey });
+        if (!payload) return;
+        const added = this.addIdentity({ nsec: payload.identity.nsec, label: payload.identity.label, makeDefault: false });
+        if (!added.ok && !/already/.test(added.error || "")) return done(added);
+        this.config.defaultIdentity = getPublicKey(payload.identity.nsec);
+        this.config.pairing.useMachineAuth = true;
+        this.config.pairing.hosts[hostPubkey] = { device: String(payload.device || "").slice(0, 60), at: Date.now() };
+        this.persist();
+        this.setRelay({ mode: "join", url });
+        this.restart();
+        done({ ok: true, host: payload.device, npub: npubOf(me.pubkey) });
+      });
+      subscribe();
+    });
+  }
+
+  /** Bring the set of extra relays in line with config.relay.mirrors. */
+  syncMirrors() {
+    const wanted = new Set((this.config.relay.mirrors || []).filter(isMirrorUrl));
+    const primary = this.relayUrl();
+    for (const [url, mirror] of this.mirrors) {
+      if (!wanted.has(url) || url === primary) { mirror.stop(); this.mirrors.delete(url); }
+    }
+    if (!this.running) return;
+    for (const url of wanted) {
+      if (this.mirrors.has(url) || url === primary) continue;
+      const mirror = new RelayMirror({
+        url,
+        filter: () => { const s = this.space(); return s ? { kinds: [EVENT_KIND], "#p": [s.pubkey], limit: 5000 } : null; },
+        onEvent: (event) => this.onEvent(event),
+        onAuth: (m, challenge) => {
+          const ev = this.authEvent(challenge, url);
+          if (!ev || m.answeredChallenge === challenge) return;
+          m.answeredChallenge = challenge;
+          m.sendRaw(["AUTH", ev]);
+          if ((m.authRetries = (m.authRetries || 0) + 1) <= 3) setTimeout(() => m.subscribe(), 300);
+        },
+        onConnected: (m) => {
+          const sent = this.outbox.drain(url, (event) => m.send(event));
+          // Also hand over current documents: the relay may have been offline for any of our edits.
+          for (const [docId, entry] of this.localDocs()) {
+            const cached = this.remote.get(docId);
+            if (cached?.event) m.send(cached.event);
+          }
+          if (sent) this.log(`delivered ${sent} queued document(s) to ${url}`);
+          this.changed();
+        },
+        log: (m) => this.log(m),
+      });
+      this.mirrors.set(url, mirror);
+      mirror.start();
+    }
+  }
+
+  mirrorStatus() {
+    return [...this.mirrors.values()].map((m) => ({ ...m.status(), queued: this.outbox.count(m.url) }));
   }
 
   connect() {
@@ -351,6 +515,48 @@ export class SyncEngine {
     const space = this.space();
     if (!this.ws || !space) return;
     this.ws.send(JSON.stringify(["REQ", "sync", { kinds: [EVENT_KIND], "#p": [space.pubkey], limit: 5000 }]));
+    // Desktops paired by npub also listen for key rotations from the host that paired them.
+    if (Object.keys(this.config.pairing.hosts || {}).length) {
+      this.ws.send(JSON.stringify(["REQ", "pairing", { kinds: [PAIR_KIND], authors: Object.keys(this.config.pairing.hosts), "#p": [this.config.machine.pubkey] }]));
+    }
+  }
+
+  /** A host wrapped a (new) group identity to our npub: adopt it if that host is the one we paired with. */
+  handlePairWrap(event) {
+    const hostPubkey = event.pubkey;
+    if (!this.config.pairing.hosts?.[hostPubkey]) return;
+    const payload = openPairEvent({ event, myNsec: this.config.machine.nsec, hostPubkey });
+    if (!payload) return;
+    const pubkey = getPublicKey(payload.identity.nsec);
+    if (pubkey === this.config.defaultIdentity) return;
+    const added = this.addIdentity({ nsec: payload.identity.nsec, label: payload.identity.label, makeDefault: false });
+    if (!added.ok && !/already/.test(added.error || "")) return;
+    this.log(`group key rotated by ${payload.device || "the host"}; switching`);
+    this.config.defaultIdentity = pubkey;
+    this.persist();
+    this.restart();
+  }
+
+  /**
+   * Host: move the group to a new identity and re-wrap it only to the desktops still paired.
+   * A desktop that was revoked never receives it, so what it can still read stops at the rotation.
+   */
+  pairRotate() {
+    if (!(this.ws && this.connected)) return { ok: false, error: "Not connected to a relay, so the new key cannot be delivered." };
+    const devices = Object.keys(this.config.pairing.devices);
+    const fresh = newIdentity("Shared", "rotated");
+    const wraps = devices.map((devicePubkey) => buildPairEvent({ hostNsec: this.config.machine.nsec, devicePubkey, identity: fresh, hostDevice: this.config.deviceName }));
+    this.config.identities.push(fresh);
+    this.config.defaultIdentity = fresh.pubkey;
+    this.config.pairing.enforce = true;
+    this.config.pairing.useMachineAuth = true;
+    this.persist();
+    for (const wrap of wraps) {
+      this.ws.send(JSON.stringify(["EVENT", wrap]));
+      for (const mirror of this.mirrors.values()) mirror.send(wrap);
+    }
+    setTimeout(() => this.restart(), 800);
+    return { ok: true, delivered: devices.length, devices: devices.map(npubOf) };
   }
 
   onMessage(raw) {
@@ -361,7 +567,8 @@ export class SyncEngine {
       return;
     }
     if (!Array.isArray(message)) return;
-    if (message[0] === "EVENT") this.onEvent(message[1]);
+    if (message[0] === "EVENT") this.onEvent(eventFromFrame(message));
+    else if (message[0] === "AUTH") this.answerAuth(this.ws, message[1], this.resolvedUrl);
     else if (message[0] === "EOSE") this.onEose();
     else if (message[0] === "CLOSED") this.lastError = String(message[2] || "relay closed the subscription").slice(0, 300);
     else if (message[0] === "NOTICE") {
@@ -387,6 +594,7 @@ export class SyncEngine {
 
   onEvent(event) {
     if (!event || event.kind !== EVENT_KIND || !verifyEvent(event)) return;
+    if (tagValue(event, "d").startsWith(PAIR_PREFIX)) { this.handlePairWrap(event); return; }
     const space = this.space();
     if (!space) return;
     const d = tagValue(event, "d");
@@ -427,7 +635,7 @@ export class SyncEngine {
     }
 
     try {
-      this.applyRemote(docId, envelope.payload, updatedAt, event.pubkey);
+      this.applyRemote(docId, envelope.payload, updatedAt, event.pubkey, envelope.device);
     } catch (error) {
       this.setError(`apply ${docId}: ${String(error.message || error).slice(0, 200)}`);
     }
@@ -471,8 +679,10 @@ export class SyncEngine {
     );
   }
 
-  applyRemote(docId, payload, updatedAt, author) {
+  applyRemote(docId, payload, updatedAt, author, device = "") {
     let needsSave = false;
+    // Fold the sender's timestamp into our clock so our next write orders after it.
+    if (!this.clock.observe(updatedAt)) this.log(`ignoring clock of ${device || "a desktop"}: ${docId} is dated far in the future`);
     if (docId.startsWith("identity:")) {
       const pubkey = docId.slice("identity:".length);
       const identity = findIdentity(this.config, pubkey);
@@ -515,10 +725,14 @@ export class SyncEngine {
         needsSave = true;
         if (this.config.sync.applyLook) {
           this.lookApplying = true;
+          let undoSnapshot = null;
+          let lookWillChange = false;
           captureLook()
-            .then((current) => this.paths.snapshots
-              ? saveSnapshot(this.paths.snapshots, "look", current, `${current.theme || "look"}`).catch(() => {})
-              : null)
+            .then(async (current) => {
+              lookWillChange = lookDiffers(current, payload);
+              if (!this.paths.snapshots) return;
+              undoSnapshot = await saveSnapshot(this.paths.snapshots, "look", current, `${current.theme || "look"}`).catch(() => null);
+            })
             .then(() => this.resolveWallpaperBlob(payload))
             .then((resolved) => applyLook(resolved, { applyBarLayout: this.config.sync.autoApplyBarLayout, log: this.log }))
             .then(async (results) => {
@@ -534,6 +748,9 @@ export class SyncEngine {
               }
               this.lookApplying = false;
               this.changed();
+              // Only offer Undo when the look really changed: replay at connect
+              // re-delivers the current look and must stay silent.
+              if (lookWillChange && !failure) this.offerUndo({ what: "look & feel", category: "look", snapshot: undoSnapshot, from: device });
             })
             .catch((error) => {
               this.lookApplying = false;
@@ -555,17 +772,18 @@ export class SyncEngine {
           this.aiConfigDocsCache.set(docId, { payload, updatedAt });
           if (this.config.sync.applyAiConfigs) {
             this.aiConfigApplying = true;
+            let undoSnapshot = null;
             readPortableAiConfigs()
-              .then((current) => {
+              .then(async (current) => {
                 const match = current.find((item) => item.id === payload.id);
                 if (match && this.paths.snapshots) {
-                  return saveSnapshot(this.paths.snapshots, "ai-configs", { configs: [match] }, payload.id).catch(() => {});
+                  undoSnapshot = await saveSnapshot(this.paths.snapshots, "ai-configs", { configs: [match] }, payload.id).catch(() => null);
                 }
-                return null;
               })
               .then(() => applyPortableAiConfig(payload))
               .then((res) => {
                 if (res.ok) {
+                  this.offerUndo({ what: `AI config ${payload.id}`, category: "ai-configs", snapshot: undoSnapshot, from: device });
                   this.config.aiConfigs.configs[payload.id] = { digest: payload.digest, updatedAt };
                   this.config.aiConfigs.lastAppliedAt = Date.now();
                   this.persist();
@@ -630,6 +848,35 @@ export class SyncEngine {
           }
         }
       }
+    } else if (docId.startsWith("clipboard:")) {
+      // Never stored or replayed: written to the clipboard once, and only if it is fresh and safe.
+      if (this.config.clipboard.receive && this.clipboardApply
+          && clipboardShouldApply({ payload, selfDevice: this.config.deviceName, lastText: this.lastClipboard })) {
+        this.lastClipboard = payload.text;
+        this.clipboardApply(payload.text);
+        this.log(`clipboard received from ${device || "another desktop"} (${payload.text.length} chars)`);
+      }
+    } else if (docId.startsWith("inventory:")) {
+      if (this.config.sync.inventory && payload && typeof payload === "object" && payload.v === INVENTORY_VERSION
+          && typeof payload.device === "string" && payload.packages && Array.isArray(payload.packages.native)) {
+        const prev = this.config.inventory.devices[payload.device];
+        if (!prev || updatedAt >= (prev.capturedAt || 0)) {
+          this.inventoryDocsCache.set(docId, { payload, updatedAt });
+          this.config.inventory.devices[payload.device] = payload;
+          needsSave = true;
+        }
+      }
+    } else if (docId.startsWith("session:")) {
+      if (this.config.sync.session && payload && typeof payload === "object" && payload.v === SESSION_VERSION
+          && typeof payload.device === "string" && Array.isArray(payload.windows)) {
+        const prev = this.config.session.devices[payload.device];
+        if (!prev || updatedAt >= (prev.capturedAt || 0)) {
+          this.sessionDocsCache.set(docId, { payload, updatedAt });
+          this.config.session.devices[payload.device] = payload;
+          needsSave = true;
+          if (payload.device !== this.config.deviceName) this.onSessionReceived?.(payload);
+        }
+      }
     } else if (docId.startsWith("handoff:")) {
       if (payload && typeof payload === "object" && payload.id) {
         this.handoffDocsCache.set(docId, { payload, updatedAt });
@@ -645,24 +892,7 @@ export class SyncEngine {
           this.dotfileDocsCache.set(docId, { payload, updatedAt });
           if (this.config.sync.applyDotfiles) {
             this.dotfileApplying = true;
-            readPortableDotfiles(this.config.dotfiles)
-              .then((current) => {
-                const match = current.find((item) => item.id === payload.id);
-                if (match && this.paths.snapshots) {
-                  return saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => {});
-                }
-                return null;
-              })
-              .then(() => applyPortableDotfile(payload))
-              .then((res) => {
-                if (res.ok) {
-                  this.config.dotfiles.digests[payload.id] = { digest: payload.digest, updatedAt };
-                  this.config.dotfiles.lastAppliedAt = Date.now();
-                  this.persist();
-                } else if (res.error) {
-                  this.setError(res.error);
-                }
-              })
+            this.applyRemoteDotfile(payload, updatedAt, device)
               .catch((error) => this.setError(String(error.message || error).slice(0, 200)))
               .finally(() => {
                 this.dotfileApplying = false;
@@ -729,7 +959,21 @@ export class SyncEngine {
         }
       } else if (payload && Object.prototype.hasOwnProperty.call(payload, "value")) {
         const existing = this.config.store[key];
-        if (!existing || updatedAt > existing.updatedAt) {
+        const verdict = judgeStoreWrite(existing, { value: payload.value, updatedAt, parent: payload.parent });
+        if (verdict.conflict) {
+          // Both desktops changed this key from versions the other never saw. The newer write still wins so the
+          // group converges, but the other value is kept so the user can pick.
+          const winnerIsRemote = verdict.accept;
+          this.config.storeConflicts[key] = {
+            local: { value: existing.value, updatedAt: existing.updatedAt },
+            remote: { value: payload.value, updatedAt, device },
+            winner: winnerIsRemote ? "remote" : "local",
+            at: Date.now(),
+          };
+          this.log(`store ${key}: concurrent edits (kept the ${winnerIsRemote ? "incoming" : "local"} value; both saved)`);
+          needsSave = true;
+        }
+        if (verdict.accept) {
           this.config.store[key] = { value: payload.value, updatedAt };
           needsSave = true;
         }
@@ -836,12 +1080,19 @@ export class SyncEngine {
     if (this.config.sync.aiConfigs) {
       for (const [docId, entry] of this.aiConfigDocsCache) docs.set(docId, entry);
     }
+    if (this.config.sync.session) {
+      for (const [docId, entry] of this.sessionDocsCache) docs.set(docId, entry);
+    }
+    if (this.config.sync.inventory) {
+      for (const [docId, entry] of this.inventoryDocsCache) docs.set(docId, entry);
+    }
     return docs;
   }
 
   publish(docId, payload, updatedAt) {
     const space = this.space();
-    if (!this.ws || !this.connected || !space) return false;
+    const anyMirror = [...this.mirrors.values()].some((m) => m.connected) || this.mirrors.size > 0;
+    if (!space || (!(this.ws && this.connected) && !anyMirror)) return false;
     const category = categoryFor(docId);
     if (category !== "presence" && !this.config.sync[category]) return false;
     const envelope = { v: 1, docId, updatedAt, device: this.config.deviceName, payload };
@@ -871,9 +1122,17 @@ export class SyncEngine {
       },
       this.config.machine.nsec,
     );
-    this.ws.send(JSON.stringify(["EVENT", event]));
+    let delivered = false;
+    if (this.ws && this.connected) {
+      this.ws.send(JSON.stringify(["EVENT", event]));
+      delivered = true;
+    }
+    for (const [url, mirror] of this.mirrors) {
+      if (mirror.send(event)) delivered = true;
+      else this.outbox.add(url, docId, event); // sent on reconnect, newest per document only
+    }
     this.remote.set(docId, { updatedAt, event, payload });
-    return true;
+    return delivered || this.mirrors.size > 0;
   }
 
   publishNow(docId, payload, updatedAt) {
@@ -1257,6 +1516,212 @@ export class SyncEngine {
     } finally {
       this.replicatingBlobs = false;
     }
+  }
+
+  hostInfo() {
+    return { device: this.config.deviceName, tags: this.config.profile?.tags || [] };
+  }
+
+  /**
+   * Apply a synced dotfile without clobbering local edits: fast-forward when
+   * the local copy is unchanged since the last sync, merge when both sides
+   * changed apart, and keep the local file (recording the conflict) when they
+   * changed the same lines. Host sections stay local to their desktop.
+   */
+  async applyRemoteDotfile(payload, updatedAt, device = "") {
+    const key = `dotfile-${payload.id}`;
+    const extra = this.config.dotfiles.extra;
+    const current = await readPortableDotfiles(this.config.dotfiles);
+    const match = current.find((item) => item.id === payload.id);
+    const base = this.history ? await this.history.last(key).catch(() => null) : null;
+    const plan = await planDotfileApply({ local: match ? match.content : null, remote: payload.content, base, host: this.hostInfo() });
+
+    if (plan.action === "skip") {
+      // Remember what is in sync so a later edit has a merge base.
+      if (this.history && base === null && match) await this.history.record(key, match.content, "baseline").catch(() => {});
+      this.config.dotfiles.digests[payload.id] = { digest: payload.digest, updatedAt };
+      delete this.config.dotfiles.conflicts[payload.id];
+      this.persist();
+      return;
+    }
+    if (plan.action === "conflict") {
+      this.config.dotfiles.conflicts[payload.id] = { incoming: plan.incoming, mine: match.content, from: device || "another desktop", at: Date.now() };
+      this.persist();
+      this.log(`dotfile ${payload.id}: conflicting edits; kept the local file`);
+      this.handleConflict(payload.id, base).catch((error) => this.log(`conflict handler: ${error.message}`));
+      return;
+    }
+
+    let undoSnapshot = null;
+    if (match && this.paths.snapshots) {
+      undoSnapshot = await saveSnapshot(this.paths.snapshots, "dotfiles", { files: [match] }, payload.id).catch(() => null);
+    }
+    const res = await applyPortableDotfile({ ...payload, content: plan.content }, undefined, extra);
+    if (!res.ok) {
+      if (res.error) this.setError(res.error);
+      return;
+    }
+    if (this.history) await this.history.record(key, plan.content, `${plan.action} from ${device || "a desktop"}`).catch(() => {});
+    // A merge result differs from what the other desktop has: leave the stored
+    // digest stale so the poller publishes it. A plain write is already in sync.
+    const digest = plan.action === "merge" ? payload.digest : createHash("sha256").update(plan.content).digest("hex");
+    this.config.dotfiles.digests[payload.id] = { digest, updatedAt };
+    delete this.config.dotfiles.conflicts[payload.id];
+    this.config.dotfiles.lastAppliedAt = Date.now();
+    this.persist();
+    this.offerUndo({ what: `dotfile ${payload.id}${plan.action === "merge" ? " (merged with your edits)" : ""}`, category: "dotfiles", snapshot: undoSnapshot, from: device });
+  }
+
+  /**
+   * What happens after a conflict is recorded, per config.conflicts.ai:
+   *   off   notify only
+   *   ask   notify with a "Resolve with AI" button
+   *   auto  ask the agent now; apply if the proposal validates, else fall back to ask
+   */
+  async handleConflict(id, base) {
+    const mode = this.config.conflicts?.ai || "off";
+    const where = `omarchy-nostr-sync dotfiles resolve ${id} mine|theirs${mode === "off" ? "" : "|ai"}`;
+    if (mode === "off") {
+      if (this.config.notify?.updates !== false) {
+        sendDesktopNotification({ title: `Conflict in ${id}`, body: `Both desktops edited the same lines. Kept yours. Resolve with: ${where}`, urgency: "normal" }).catch(() => {});
+      }
+      return;
+    }
+    if (mode === "auto") {
+      const res = await this.proposeAiResolution(id, base);
+      if (res.ok) {
+        const applied = await this.acceptAiProposal(id);
+        if (applied.ok) return;
+      }
+      sendDesktopNotification({ title: `Conflict in ${id}`, body: `AI could not resolve it${res.ok ? "" : `: ${res.error}`}. Kept yours. ${where}`, urgency: "normal" }).catch(() => {});
+      return;
+    }
+    const choice = await notifyWithActions({
+      title: `Conflict in ${id}`,
+      body: "Both desktops edited the same lines. Kept yours. Let your AI agent propose a merge?",
+      actions: [{ id: "ai", label: "Resolve with AI" }],
+      timeoutMs: 60000,
+    });
+    if (choice !== "ai") return;
+    const res = await this.proposeAiResolution(id, base);
+    if (!res.ok) {
+      sendDesktopNotification({ title: `Could not resolve ${id}`, body: res.error, urgency: "normal" }).catch(() => {});
+      return;
+    }
+    const decision = await notifyWithActions({
+      title: `${res.agent} proposed a merge for ${id}`,
+      body: "Apply it? Undo will restore your current file.",
+      actions: [{ id: "apply", label: "Apply" }],
+      timeoutMs: 120000,
+    });
+    if (decision === "apply") await this.acceptAiProposal(id);
+  }
+
+  /** Ask the configured agent for a resolution and store it with the conflict. */
+  async proposeAiResolution(id, base = null) {
+    const conflict = this.config.dotfiles.conflicts[id];
+    if (!conflict) return { ok: false, error: `No conflict recorded for ${id}.` };
+    if (base === null && this.history) base = await this.history.last(`dotfile-${id}`).catch(() => null);
+    const res = await aiResolve({ id, base, local: conflict.mine, incoming: conflict.incoming, host: this.hostInfo(), choice: this.config.conflicts?.agent || "default" });
+    if (!res.ok) return { ok: false, error: res.reason };
+    conflict.proposal = { content: res.content, agent: res.agent, at: Date.now() };
+    this.persist();
+    this.changed();
+    return { ok: true, agent: res.agent };
+  }
+
+  /** Apply the stored AI proposal: snapshot first, record history, publish, offer Undo. */
+  async acceptAiProposal(id) {
+    const conflict = this.config.dotfiles.conflicts[id];
+    if (!conflict?.proposal) return { ok: false, error: `No AI proposal for ${id}.` };
+    const { content, agent } = conflict.proposal;
+    let snapshot = null;
+    if (this.paths.snapshots) {
+      snapshot = await saveSnapshot(this.paths.snapshots, "dotfiles", { files: [{ id, content: conflict.mine }] }, id).catch(() => null);
+    }
+    const res = await applyPortableDotfile({ id, content }, undefined, this.config.dotfiles.extra);
+    if (!res.ok) return res;
+    if (this.history) await this.history.record(`dotfile-${id}`, content, `resolved by ${agent}`).catch(() => {});
+    delete this.config.dotfiles.digests[id]; // publish the merged result
+    delete this.config.dotfiles.conflicts[id];
+    this.persist();
+    this.pollDotfiles();
+    this.changed();
+    this.offerUndo({ what: `dotfile ${id} (merged by ${agent})`, category: "dotfiles", snapshot, from: "your agent" });
+    return { ok: true, id, agent };
+  }
+
+  /** Resolve a recorded conflict: "mine" keeps the local file and republishes it; "theirs" takes the incoming one. */
+  async resolveDotfileConflict(id, choice) {
+    const conflict = this.config.dotfiles.conflicts[id];
+    if (!conflict) return { ok: false, error: `No conflict recorded for ${id}.` };
+    const key = `dotfile-${id}`;
+    if (choice === "theirs") {
+      const res = await applyPortableDotfile({ id, content: conflict.incoming }, undefined, this.config.dotfiles.extra);
+      if (!res.ok) return res;
+      if (this.history) await this.history.record(key, conflict.incoming, "resolved: took incoming").catch(() => {});
+    } else if (choice === "ai") {
+      const proposed = conflict.proposal ? { ok: true } : await this.proposeAiResolution(id);
+      if (!proposed.ok) return { ok: false, error: proposed.error };
+      return this.acceptAiProposal(id);
+    } else if (choice === "mine") {
+      if (this.history) await this.history.record(key, conflict.mine, "resolved: kept local").catch(() => {});
+      delete this.config.dotfiles.digests[id]; // force the poller to publish the local file
+    } else {
+      return { ok: false, error: 'Choose "mine", "theirs" or "ai".' };
+    }
+    delete this.config.dotfiles.conflicts[id];
+    this.persist();
+    this.pollDotfiles();
+    this.changed();
+    return { ok: true, id, resolved: choice };
+  }
+
+  /** Preview what the latest synced version would change in the local file. */
+  async dotfileDiff(id) {
+    const cached = this.dotfileDocsCache.get(`dotfile:${id}`);
+    if (!cached) return { ok: false, error: `No synced version of ${id} yet.` };
+    const files = await readPortableDotfiles(this.config.dotfiles);
+    const local = files.find((f) => f.id === id)?.content ?? "";
+    const base = this.history ? await this.history.last(`dotfile-${id}`).catch(() => null) : null;
+    const plan = await planDotfileApply({ local: files.find((f) => f.id === id)?.content ?? null, remote: cached.payload.content, base, host: this.hostInfo() });
+    const diff = await (this.history || new ConfigHistory("/nonexistent")).diff(local, plan.content);
+    return { ok: true, id, action: plan.action, diff };
+  }
+
+  /** "Applied X from <device>. Undo": a notification button that restores the pre-apply snapshot. */
+  /** Short ring of "what changed, from where" shown by `activity`. Written before the notification so it survives ignoring it. */
+  recordActivity({ what, category, snapshot, from }) {
+    const list = Array.isArray(this.config.activity) ? this.config.activity : [];
+    list.unshift({ at: Date.now(), what: String(what).slice(0, 120), category, from: String(from || "").slice(0, 60), snapshot: snapshot?.id || "" });
+    this.config.activity = list.slice(0, 50);
+    this.persist();
+  }
+
+  async undoActivity(index = 0) {
+    const entry = (this.config.activity || [])[index];
+    if (!entry) return { ok: false, error: "No such activity." };
+    if (!entry.snapshot) return { ok: false, error: "That change has no snapshot to restore." };
+    const res = await this.restoreSnapshot(entry.category, entry.snapshot).catch((e) => ({ ok: false, error: String(e.message || e) }));
+    if (res.ok) { this.config.activity[index].undone = true; this.persist(); }
+    return res;
+  }
+
+  async offerUndo({ what, category, snapshot, from }) {
+    this.recordActivity({ what, category, snapshot, from });
+    if (!snapshot?.id || this.config.notify?.undo === false) return "";
+    const choice = await notifyWithActions({
+      title: `Applied ${what} from ${from || "another desktop"}`,
+      body: "Not what you wanted? Undo restores what you had.",
+      actions: [{ id: "undo", label: "Undo" }],
+      timeoutMs: 20000,
+      urgency: "low",
+    });
+    if (choice !== "undo") return choice;
+    const res = await this.restoreSnapshot(category, snapshot.id).catch((error) => ({ ok: false, error: String(error.message || error) }));
+    this.log(`undo ${category} ${snapshot.id}: ${res.ok ? "restored" : res.error}`);
+    if (!res.ok) this.setError(`undo: ${res.error}`.slice(0, 200));
+    return "undo";
   }
 
   async listSnapshots(category = "") {
@@ -1654,6 +2119,8 @@ export class SyncEngine {
           if (prev && prev.digest === item.digest) continue;
           const updatedAt = Date.now();
           this.config.dotfiles.digests[item.id] = { digest: item.digest, updatedAt };
+          // What we publish is what the others will treat as the last common version.
+          if (this.history) await this.history.record(`dotfile-${item.id}`, item.content, "published").catch(() => {});
           const payload = { ...item, updatedAt };
           this.dotfileDocsCache.set(docId, { payload, updatedAt });
           this.publishNow(docId, payload, updatedAt);
@@ -1733,6 +2200,7 @@ export class SyncEngine {
       head: captured.head,
       note: captured.note,
       untrackedCount: captured.untrackedCount,
+      unpushedCommits: captured.unpushedCommits || 0,
       patchBytes: captured.patchBytes,
       digest: captured.digest,
       sender: this.config.deviceName,
@@ -1749,6 +2217,162 @@ export class SyncEngine {
     return { ok: true, handoff: payload };
   }
 
+  /** Capture what is open on this desktop and publish it as this device's session. */
+  async pushSession(note = "", deps = {}) {
+    if (!this.config.sync.session) return { ok: false, error: "Session sync is turned off." };
+    const captured = await captureSession({ home: homedir(), ...deps });
+    const device = this.config.deviceName;
+    // Repos with uncommitted or unpushed work travel as handoffs so resume can
+    // rebuild them. Failures are recorded per repo and never block the session.
+    if (deps.withRepos !== false && this.config.sync.blossom && this.blossom) {
+      for (const repo of captured.repos) {
+        if (!repo.dirtyFiles && !repo.unpushed) continue;
+        try {
+          const res = await this.pushHandoff(fromPortablePath(repo.root, homedir()), `session from ${device}`);
+          if (res.ok) repo.handoffId = res.handoff.id;
+          else repo.handoffError = String(res.error || "handoff failed").slice(0, 200);
+        } catch (error) {
+          repo.handoffError = String(error.message || error).slice(0, 200);
+        }
+      }
+    }
+    const payload = { ...captured, device, note: String(note || "").slice(0, 240) };
+    const docId = `session:${safePart(device)}`;
+    this.sessionDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
+    this.config.session.devices[device] = payload;
+    this.persist();
+    const published = this.publishNow(docId, payload, captured.capturedAt);
+    this.changed();
+    return { ok: true, published, session: payload };
+  }
+
+  /** Publish a clipboard change if sending is on and the content is safe to send. Returns the reason it was skipped, or "". */
+  publishClipboard(text, types = []) {
+    if (!this.config.clipboard.send) return "off";
+    if (text === this.lastClipboard) return "unchanged";
+    const why = clipboardRefusal(text, types);
+    if (why) return why;
+    this.lastClipboard = text;
+    // Nostr timestamps are whole seconds and the relay keeps one event per document: two copies in the
+    // same second could swap places. Space publishes 1.1 s apart; a newer copy replaces a pending one.
+    const wait = Math.max(0, (this.lastClipboardPublish || 0) + 1100 - Date.now());
+    clearTimeout(this.clipboardTimer);
+    this.clipboardTimer = setTimeout(() => {
+      this.lastClipboardPublish = Date.now();
+      this.publishNow(`clipboard:${this.config.deviceName}`, { text, at: Date.now(), device: this.config.deviceName }, this.clock.tick());
+    }, wait);
+    this.clipboardTimer.unref?.();
+    return "";
+  }
+
+  /** Capture what is installed here and publish it for the other desktops. */
+  async pushInventory(deps = {}) {
+    if (!this.config.sync.inventory) return { ok: false, error: "Inventory sync is turned off." };
+    const captured = await captureInventory({ home: homedir(), ...deps });
+    const device = this.config.deviceName;
+    const payload = { ...captured, device };
+    const docId = `inventory:${safePart(device)}`;
+    const prev = this.config.inventory.devices[device];
+    // Re-publishing an unchanged inventory only churns the relay.
+    const same = prev && JSON.stringify([prev.packages, prev.webapps, prev.themes]) === JSON.stringify([payload.packages, payload.webapps, payload.themes]);
+    if (same) return { ok: true, unchanged: true, inventory: prev };
+    this.inventoryDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
+    this.config.inventory.devices[device] = payload;
+    this.persist();
+    this.publishNow(docId, payload, captured.capturedAt);
+    this.changed();
+    return { ok: true, inventory: payload };
+  }
+
+  /** What another desktop has that this one lacks, after this desktop's profile exclusions. */
+  async inventoryDiff(device = "", deps = {}) {
+    const all = Object.values(this.config.inventory.devices);
+    const mine = this.config.inventory.devices[this.config.deviceName] || (await captureInventory({ home: homedir(), ...deps }));
+    const pool = device ? all.filter((i) => i.device === device) : all.filter((i) => i.device !== this.config.deviceName);
+    const source = pool.sort((a, b) => b.capturedAt - a.capturedAt)[0];
+    if (!source) return { ok: false, error: device ? `No inventory from "${device}".` : "No inventory from another desktop yet." };
+    const diff = diffInventory(mine, source, this.config.profile.exclude);
+    return { ok: true, from: source.device, capturedAt: source.capturedAt, defaultsKnown: source.defaultsKnown !== false, diff, empty: diffIsEmpty(diff) };
+  }
+
+  /**
+   * Plan the installs, and run them in a terminal only when `confirm` is true.
+   * `only` narrows to a subset of "packages" | "aur" | "webapps" | "themes".
+   */
+  async installMissing(device = "", { confirm = false, only = [], deps = {} } = {}) {
+    const res = await this.inventoryDiff(device, deps);
+    if (!res.ok) return res;
+    const diff = { packages: { native: [], aur: [] }, webapps: [], themes: [] };
+    const want = (k) => !only.length || only.includes(k);
+    if (want("packages")) diff.packages.native = res.diff.packages.native;
+    if (want("aur")) diff.packages.aur = res.diff.packages.aur;
+    if (want("webapps")) diff.webapps = res.diff.webapps;
+    if (want("themes")) diff.themes = res.diff.themes;
+    const plan = installPlan(diff);
+    if (!confirm || plan.commands.length === 0) return { ok: true, from: res.from, confirmed: false, plan };
+    if (process.env.OMARCHY_SYNC_NO_LAUNCH === "1") return { ok: true, from: res.from, confirmed: true, launched: false, plan };
+    const launch = deps.launch || ((script) => new Promise((resolve) => {
+      execFile("omarchy-launch-terminal", ["--", "bash", "-c", script], { timeout: 5000 }, (error) => resolve(!error));
+    }));
+    const launched = await launch(planScript(plan));
+    return { ok: launched, from: res.from, confirmed: true, launched, plan, error: launched ? undefined : "Could not open a terminal." };
+  }
+
+  /** Sessions known to this desktop, newest first; the local device is flagged. */
+  listSessions() {
+    return Object.values(this.config.session.devices)
+      .map((s) => ({
+        device: s.device,
+        local: s.device === this.config.deviceName,
+        capturedAt: s.capturedAt,
+        note: s.note || "",
+        windows: s.windows.length,
+        repos: (s.repos || []).length,
+      }))
+      .sort((a, b) => b.capturedAt - a.capturedAt);
+  }
+
+  /** Plan (and optionally launch) another device's session here. */
+  async resumeSession(device = "", { dryRun = false, deps = {} } = {}) {
+    const all = Object.values(this.config.session.devices);
+    const pool = device ? all.filter((s) => s.device === device) : all.filter((s) => s.device !== this.config.deviceName);
+    const session = pool.sort((a, b) => b.capturedAt - a.capturedAt)[0];
+    if (!session) {
+      return { ok: false, error: device ? `No session from "${device}".` : "No session from another desktop yet." };
+    }
+    const home = homedir();
+    const plan = planResume(session, {
+      home,
+      exists: (p) => existsSync(p),
+      hasTranscript: (cwd, id) => existsSync(join(home, ".claude", "projects", claudeProjectDirName(cwd), `${id}.jsonl`)),
+      ...deps,
+    });
+
+    // Rebuild repo state first so terminals open on the right code.
+    const repoResults = [];
+    for (const repo of session.repos || []) {
+      if (!repo.handoffId) continue;
+      const path = fromPortablePath(repo.root, home);
+      const entry = { repo: repo.name, path, handoffId: repo.handoffId };
+      if (!existsSync(path)) {
+        repoResults.push({ ...entry, status: "skipped", reason: "repo is not cloned here" });
+      } else if (!(await repoIsClean(path))) {
+        repoResults.push({ ...entry, status: "skipped", reason: "this checkout has local changes; leaving it alone" });
+      } else if (dryRun) {
+        repoResults.push({ ...entry, status: "would-apply" });
+      } else {
+        const res = await this.pullHandoff(repo.handoffId, path).catch((error) => ({ ok: false, error: String(error.message || error) }));
+        repoResults.push({ ...entry, status: res.ok ? "applied" : "failed", detail: res.ok ? { commits: res.commits, patchApplied: res.patchApplied, untrackedApplied: res.untrackedApplied, baseMismatch: res.baseMismatch } : undefined, reason: res.ok ? undefined : res.error });
+      }
+    }
+    if (dryRun) return { ok: true, dryRun: true, from: session.device, capturedAt: session.capturedAt, plan, repoResults };
+    // Tests apply repo state without opening real windows.
+    this.config.session.lastResumedAt = Date.now();
+    this.persist();
+    const result = process.env.OMARCHY_SYNC_NO_LAUNCH === "1" ? { launched: [], failed: [], launchSkipped: true } : await resumeSession(plan, deps);
+    return { ok: true, from: session.device, capturedAt: session.capturedAt, plan, repoResults, ...result };
+  }
+
   async pullHandoff(handoffId, repoPath) {
     const list = Array.isArray(this.config.handoff?.history) ? this.config.handoff.history : [];
     const item = handoffId ? list.find((e) => e.id === handoffId) : list[0];
@@ -1762,12 +2386,27 @@ export class SyncEngine {
     const name = safePart(key);
     if (!ns || !name) return { ok: false, error: "A namespace and key are required." };
     const docId = `store:${ns}/${name}`;
-    const updatedAt = Date.now();
+    const updatedAt = this.clock.tick();
+    const parent = this.config.store[`${ns}/${name}`]?.updatedAt || 0;
     this.config.store[`${ns}/${name}`] = { value, updatedAt };
+    this.config.clock = this.clock.last;
     this.persist();
     this.mirrorStore();
-    this.publishNow(docId, { value }, updatedAt);
+    this.publishNow(docId, { value, parent }, updatedAt);
     return { ok: true, key: `${ns}/${name}` };
+  }
+
+  /** Resolve a recorded store conflict: keep "local" or "remote"; the choice is written as a fresh edit so every desktop converges on it. */
+  resolveStoreConflict(fullKey, choice) {
+    const conflict = this.config.storeConflicts[fullKey];
+    if (!conflict) return { ok: false, error: `No conflict recorded for ${fullKey}.` };
+    if (choice !== "local" && choice !== "remote") return { ok: false, error: 'Choose "local" or "remote".' };
+    const [ns, ...rest] = fullKey.split("/");
+    const value = choice === "local" ? conflict.local.value : conflict.remote.value;
+    delete this.config.storeConflicts[fullKey];
+    const res = this.setStore(ns, rest.join("/"), value);
+    this.changed();
+    return { ok: res.ok, key: fullKey, resolved: choice, error: res.error };
   }
 
   deleteStore(namespace, key) {
@@ -1775,8 +2414,10 @@ export class SyncEngine {
     const name = safePart(key);
     const full = `${ns}/${name}`;
     if (!this.config.store[full]) return { ok: false, error: "No such key." };
-    const updatedAt = Date.now();
+    const updatedAt = this.clock.tick();
     delete this.config.store[full];
+    delete this.config.storeConflicts[full];
+    this.config.clock = this.clock.last;
     this.persist();
     this.mirrorStore();
     this.publishNow(`store:${full}`, { deleted: true }, updatedAt);
@@ -1973,6 +2614,21 @@ export class SyncEngine {
   }
 }
 
+/** Accepts both frame orders: ["EVENT", subId, event] (NIP-01) and the legacy ["EVENT", event, subId]. */
+export function eventFromFrame(message) {
+  return message[1] && typeof message[1] === "object" ? message[1] : message[2];
+}
+
+/** True when applying `payload` would change something relative to the captured look. */
+export function lookDiffers(current, payload) {
+  if (!current || !payload) return false;
+  for (const key of Object.keys(payload)) {
+    if (key === "barLayout" || key === "updatedAt") continue;
+    if (JSON.stringify(payload[key]) !== JSON.stringify(current[key])) return true;
+  }
+  return false;
+}
+
 function categoryFor(docId) {
   if (docId.startsWith("identity:")) return "identities";
   if (docId === "look") return "look";
@@ -1980,6 +2636,9 @@ function categoryFor(docId) {
   if (docId.startsWith("ai-config:") || docId.startsWith("ai-skill:")) return "aiConfigs";
   if (docId.startsWith("store:")) return "store";
   if (docId.startsWith("presence:")) return "presence";
+  if (docId.startsWith("session:")) return "session";
+  if (docId.startsWith("inventory:")) return "inventory";
+  if (docId.startsWith("clipboard:")) return "clipboard";
   return "identities";
 }
 

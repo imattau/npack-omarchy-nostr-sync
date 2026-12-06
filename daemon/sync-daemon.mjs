@@ -38,6 +38,12 @@ import {
 } from "./blossom.mjs";
 import { createWebSocketServer, connectWebSocket } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
+import { LockWatcher, watchSleep } from "./autopush.mjs";
+import { diffInventory } from "./inventory.mjs";
+import { isMirrorUrl } from "./mirror.mjs";
+import { isAuthorized } from "./pairing.mjs";
+import { ClipboardWatcher, writeClipboard } from "./clipboard.mjs";
+import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
 
@@ -59,6 +65,10 @@ let orphanTicks = 0;
 let broadcastTimer = null;
 let relayStartedAt = 0;
 let applyModeTimer = null;
+let lockWatcher = null;
+let sleepWatcher = null;
+const sessionNotified = new Map(); // device -> capturedAt already offered
+const SESSION_FRESH_MS = 15 * 60 * 1000;
 const deadRemotes = new Map(); // "host:port" -> expiresAtMs
 const DEAD_REMOTE_TTL_MS = 20_000;
 const recentActivity = [];
@@ -258,6 +268,27 @@ function statusSnapshot() {
     preview: typeof item.text === "string" ? item.text.slice(0, 120) : "",
     hasBlob: !!item.blob,
   }));
+  snapshot.sessions = engine ? engine.listSessions() : [];
+  snapshot.inventories = Object.values(config.inventory?.devices || {}).map((i) => ({
+    device: i.device, local: i.device === config.deviceName, capturedAt: i.capturedAt,
+    packages: i.packages.native.length + i.packages.aur.length, webapps: i.webapps.length, themes: i.themes.length,
+  }));
+  snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
+  snapshot.conflictAi = config.conflicts?.ai || "off";
+  snapshot.clipboard = config.clipboard;
+  snapshot.pairing = engine ? engine.pairInfo() : null;
+  snapshot.mirrors = engine ? engine.mirrorStatus() : [];
+  snapshot.storeConflicts = Object.keys(config.storeConflicts || {});
+  {
+    const mine = config.inventory?.devices?.[config.deviceName];
+    snapshot.parity = mine
+      ? Object.values(config.inventory.devices).filter((i) => i.device !== config.deviceName).map((i) => {
+          const d = diffInventory(mine, i, config.profile.exclude);
+          return { device: i.device, packages: d.packages.native.length + d.packages.aur.length, webapps: d.webapps.length, themes: d.themes.length };
+        })
+      : [];
+  }
+  snapshot.sessionSettings = { autoPush: config.session?.autoPush === true, notify: config.notify?.sessions !== false };
   snapshot.handoffs = (config.handoff?.history || []).map((item) => ({
     id: item.id,
     repoName: item.repoName,
@@ -723,6 +754,168 @@ async function handleCommand(command) {
         broadcastStatus();
         return { id, ok: true };
       }
+      case "session.push": {
+        const result = await engine.pushSession(String(command.note || ""));
+        return { id, ...result };
+      }
+      case "clipboard.get": return { id, ok: true, data: config.clipboard };
+      case "clipboard.set": {
+        if (typeof command.send === "boolean") config.clipboard.send = command.send;
+        if (typeof command.receive === "boolean") config.clipboard.receive = command.receive;
+        config.sync.clipboard = config.clipboard.send;
+        saveConfig(config);
+        applyClipboard();
+        broadcastStatus();
+        return { id, ok: true, data: config.clipboard };
+      }
+      case "pair.info": return { id, ok: true, data: engine.pairInfo() };
+      case "pair.add": return { id, ...engine.pairAdd(String(command.npub || ""), String(command.name || "")) };
+      case "pair.revoke": return { id, ...engine.pairRevoke(String(command.npub || "")) };
+      case "pair.join": {
+        try {
+          return { id, ...(await engine.pairJoin(String(command.url || ""), String(command.host || ""))) };
+        } catch (error) {
+          return { id, ok: false, error: String(error.message || error) };
+        }
+      }
+      case "pair.rotate": {
+        const res = engine.pairRotate();
+        if (res.ok && relay) relay.requireAuth = true;
+        broadcastStatus();
+        return { id, ...res };
+      }
+      case "pair.enforce": {
+        const on = command.on === true;
+        config.pairing.enforce = on;
+        if (on) config.pairing.useMachineAuth = true;
+        saveConfig(config);
+        if (relay) relay.requireAuth = on || config.relay.requireAuth === true;
+        broadcastStatus();
+        return { id, ok: true, enforce: on, note: "Restart the daemon so existing connections re-authenticate." };
+      }
+      case "activity.list": {
+        return { id, ok: true, data: { activity: config.activity.map((a, i) => ({ index: i, ...a })) } };
+      }
+      case "activity.undo": {
+        return { id, ...(await engine.undoActivity(Number(command.index) || 0)) };
+      }
+      case "relay.mirrors": {
+        const url = String(command.url || "").trim().replace(/\/+$/, "");
+        if (command.action === "add" || command.action === "remove") {
+          if (!isMirrorUrl(url)) return { id, ok: false, error: "Use a ws:// or wss:// relay URL." };
+          const set = new Set(config.relay.mirrors);
+          if (command.action === "add") { if (set.size >= 5) return { id, ok: false, error: "At most 5 extra relays." }; set.add(url); } else set.delete(url);
+          config.relay.mirrors = [...set];
+          saveConfig(config);
+          engine.syncMirrors();
+          broadcastStatus();
+        }
+        return { id, ok: true, data: { mirrors: engine.mirrorStatus() } };
+      }
+      case "store.conflicts": {
+        const list = Object.entries(config.storeConflicts).map(([k, c]) => ({ key: k, winner: c.winner, local: c.local, remote: c.remote, at: c.at }));
+        return { id, ok: true, data: { conflicts: list } };
+      }
+      case "store.resolve": {
+        return { id, ...engine.resolveStoreConflict(String(command.target || ""), String(command.choice || "")) };
+      }
+      case "inventory.push": {
+        return { id, ...(await engine.pushInventory()) };
+      }
+      case "inventory.list": {
+        const list = Object.values(config.inventory.devices).map((i) => ({
+          device: i.device, local: i.device === config.deviceName, capturedAt: i.capturedAt,
+          packages: i.packages.native.length, aur: i.packages.aur.length, webapps: i.webapps.length, themes: i.themes.length,
+        }));
+        return { id, ok: true, data: { inventories: list } };
+      }
+      case "inventory.diff": {
+        return { id, ...(await engine.inventoryDiff(String(command.device || ""))) };
+      }
+      case "inventory.install": {
+        const only = Array.isArray(command.only) ? command.only.map(String) : [];
+        return { id, ...(await engine.installMissing(String(command.device || ""), { confirm: command.confirm === true, only })) };
+      }
+      case "profile.get": {
+        return { id, ok: true, data: { tags: config.profile.tags, exclude: config.profile.exclude } };
+      }
+      case "profile.set": {
+        const kind = String(command.kind || "");
+        const value = String(command.value || "").trim();
+        const add = command.add !== false;
+        const clean = (list) => (add ? [...new Set([...list, value])] : list.filter((x) => x !== value));
+        if (kind === "tag") {
+          if (!/^[a-z0-9_-]{1,24}$/i.test(value)) return { id, ok: false, error: "Tags are letters, digits, - and _." };
+          config.profile.tags = clean(config.profile.tags).map((t) => t.toLowerCase());
+        } else if (["packages", "webapps", "themes"].includes(kind)) {
+          if (!value || value.length > 100 || (kind === "packages" && !/^[a-zA-Z0-9@._+*?-]+$/.test(value))) return { id, ok: false, error: "Invalid exclusion." };
+          config.profile.exclude[kind] = clean(config.profile.exclude[kind]);
+        } else if (kind === "system") {
+          config.profile.exclude.includeSystem = command.add === true;
+        } else {
+          return { id, ok: false, error: "kind must be tag, packages, webapps, themes or system." };
+        }
+        saveConfig(config);
+        broadcastStatus();
+        return { id, ok: true, data: { tags: config.profile.tags, exclude: config.profile.exclude } };
+      }
+      case "dotfiles.conflicts": {
+        const list = Object.entries(config.dotfiles.conflicts).map(([cid, c]) => ({ id: cid, from: c.from, at: c.at, proposal: c.proposal ? { agent: c.proposal.agent, at: c.proposal.at } : null }));
+        return { id, ok: true, data: { conflicts: list, ai: config.conflicts.ai, agent: config.conflicts.agent } };
+      }
+      case "dotfiles.resolve": {
+        return { id, ...(await engine.resolveDotfileConflict(String(command.target || ""), String(command.choice || ""))) };
+      }
+      case "dotfiles.accept": {
+        return { id, ...(await engine.acceptAiProposal(String(command.target || ""))) };
+      }
+      case "dotfiles.diff": {
+        return { id, ...(await engine.dotfileDiff(String(command.target || ""))) };
+      }
+      case "dotfiles.history": {
+        const target = String(command.target || "");
+        const entries = engine.history ? await engine.history.log(`dotfile-${target}`, 20) : [];
+        return { id, ok: true, data: { id: target, history: entries } };
+      }
+      case "dotfiles.ai": {
+        if (command.mode !== undefined) {
+          if (!["off", "ask", "auto"].includes(command.mode)) return { id, ok: false, error: "Mode must be off, ask or auto." };
+          config.conflicts.ai = command.mode;
+        }
+        if (command.agent !== undefined) {
+          if (!["default", "claude", "codex", "opencode"].includes(command.agent)) return { id, ok: false, error: "Agent must be default, claude, codex or opencode." };
+          config.conflicts.agent = command.agent;
+        }
+        saveConfig(config);
+        broadcastStatus();
+        return { id, ok: true, data: { ai: config.conflicts.ai, agent: config.conflicts.agent } };
+      }
+      case "session.auto": {
+        if (command.enabled !== undefined) config.session.autoPush = command.enabled === true;
+        if (command.notify !== undefined) config.notify.sessions = command.notify === true;
+        saveConfig(config);
+        applySessionAutomation();
+        broadcastStatus();
+        return { id, ok: true, data: { autoPush: config.session.autoPush, notify: config.notify.sessions !== false } };
+      }
+      case "session.list": {
+        return { id, ok: true, data: { sessions: engine.listSessions() } };
+      }
+      case "session.show": {
+        const s = engine.config.session.devices[String(command.device || "")];
+        return s ? { id, ok: true, data: { session: s } } : { id, ok: false, error: "No such session." };
+      }
+      case "session.resume": {
+        const result = await engine.resumeSession(String(command.device || ""), { dryRun: command.dryRun === true });
+        if (command.notify === true) {
+          const body = !result.ok
+            ? result.error
+            : `${result.plan.actions.length} terminal(s) opened` +
+              (result.repoResults?.length ? `; repos: ${result.repoResults.map((r) => `${r.repo} ${r.status}`).join(", ")}` : "");
+          sendDesktopNotification({ title: result.ok ? `Continuing from ${result.from}` : "Could not continue session", body, urgency: result.ok ? "low" : "normal" });
+        }
+        return { id, ...result };
+      }
       case "handoff.list": {
         return { id, ok: true, data: { handoffs: statusSnapshot().handoffs } };
       }
@@ -1001,6 +1194,76 @@ async function startControl() {
   log(`control socket at ${SOCKET}`);
 }
 
+/**
+ * Offer to continue another desktop's session. Relay replay at connect time
+ * delivers old documents, so only fresh sessions pop a notification unless the
+ * user just unlocked ("welcome back").
+ */
+async function offerSession(session, { welcomeBack = false } = {}) {
+  if (!session || session.device === config.deviceName) return;
+  if (config.notify.sessions === false) return;
+  if ((sessionNotified.get(session.device) || 0) >= session.capturedAt) return;
+  if (!welcomeBack && Date.now() - session.capturedAt > SESSION_FRESH_MS) return;
+  sessionNotified.set(session.device, session.capturedAt);
+  const terminals = session.windows.reduce((n, w) => n + (w.procs?.length || 0), 0);
+  const choice = await notifyWithActions({
+    title: welcomeBack ? `Welcome back. Continue from ${session.device}?` : `Continue from ${session.device}?`,
+    body: `${terminals} terminal${terminals === 1 ? "" : "s"}, ${(session.repos || []).length} repo${(session.repos || []).length === 1 ? "" : "s"}${session.note ? ` · ${session.note}` : ""}`,
+    actions: [{ id: "continue", label: "Continue" }],
+  });
+  if (choice === "continue") {
+    const result = await engine.resumeSession(session.device);
+    log(`session resume from ${session.device}: ${result.ok ? "ok" : result.error}`);
+  }
+}
+
+async function pushSessionAuto(reason) {
+  try {
+    const res = await engine.pushSession(`auto: ${reason}`);
+    log(`session push (${reason}): ${res.ok ? (res.published ? "published" : "queued") : res.error}`);
+    if (res.ok && config.notify.sessions !== false && reason === "lock") {
+      sendDesktopNotification({ title: "Session parked", body: "Other desktops can continue from here.", urgency: "low" });
+    }
+  } catch (error) {
+    log(`session push (${reason}) failed: ${error.message}`);
+  }
+}
+
+/** (Re)start lock/suspend watchers according to config.session.autoPush. */
+let clipboardWatcher = null;
+function applyClipboard() {
+  if (!engine || (process.env.OMARCHY_SYNC_NO_WATCHERS === "1" && process.env.OMARCHY_SYNC_CLIPBOARD_TEST !== "1")) return;
+  engine.clipboardApply = (text) => { clipboardWatcher?.noteWritten(text); writeClipboard(text); };
+  if (config.clipboard.send) {
+    if (!clipboardWatcher) clipboardWatcher = new ClipboardWatcher({ log, onText: (text, types) => engine.publishClipboard(text, types) });
+    clipboardWatcher.start();
+  } else if (clipboardWatcher) {
+    clipboardWatcher.stop();
+  }
+}
+
+function applySessionAutomation() {
+  if (lockWatcher) lockWatcher.stop();
+  if (sleepWatcher) sleepWatcher.stop();
+  lockWatcher = sleepWatcher = null;
+  if (process.env.OMARCHY_SYNC_NO_WATCHERS === "1") return;
+  const welcomeBack = () => {
+    const newest = Object.values(config.session.devices)
+      .filter((s) => s.device !== config.deviceName && s.capturedAt > (config.session.lastResumedAt || 0))
+      .sort((a, b) => b.capturedAt - a.capturedAt)[0];
+    if (newest) offerSession(newest, { welcomeBack: true });
+  };
+  // Unlock is useful even when this desktop does not push its own session.
+  lockWatcher = new LockWatcher({
+    onLock: () => { if (config.session.autoPush) pushSessionAuto("lock"); },
+    onUnlock: welcomeBack,
+  });
+  lockWatcher.start();
+  if (config.session.autoPush) {
+    sleepWatcher = watchSleep({ onSleep: () => pushSessionAuto("suspend") });
+  }
+}
+
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -1012,6 +1275,8 @@ async function shutdown() {
   }
   if (discovery) discovery.stop();
   if (engine) engine.stop();
+  if (lockWatcher) lockWatcher.stop();
+  if (sleepWatcher) sleepWatcher.stop();
   for (const socket of clients) socket.destroy();
   if (control) {
     await new Promise((resolve) => control.close(resolve));
@@ -1054,7 +1319,17 @@ async function main() {
     return;
   }
 
-  if (await probeRunning()) {
+  // The shell recreates the service on plugin reloads: the new daemon can start
+  // while the old one is still shutting down. Give it a moment to let go of the
+  // socket before concluding that another instance really owns it.
+  const graceMs = Number(process.env.OMARCHY_SYNC_TAKEOVER_MS || 4000);
+  const deadline = Date.now() + graceMs;
+  let occupied = await probeRunning();
+  while (occupied && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    occupied = await probeRunning();
+  }
+  if (occupied) {
     log("another instance is already running");
     process.exit(0);
     return;
@@ -1069,6 +1344,9 @@ async function main() {
   log(`starting for ${config.deviceName}, ${config.identities.length} identities, relay ${config.relay.mode}`);
 
   relay = new Relay({
+    standardFrames: config.relay.standardFrames === true,
+    requireAuth: config.relay.requireAuth === true || config.pairing.enforce === true,
+    authorize: (pubkey) => isAuthorized(config, pubkey),
     path: paths.relayEvents,
     log,
     onChange: () => {
@@ -1119,7 +1397,15 @@ async function main() {
     },
   });
 
+  engine.onSessionReceived = (session) => { offerSession(session).catch(() => {}); };
   await startControl();
+  applySessionAutomation();
+  applyClipboard();
+  if (process.env.OMARCHY_SYNC_NO_WATCHERS !== "1") {
+    const pushInventory = () => engine.pushInventory().catch((error) => log(`inventory push failed: ${error.message}`));
+    setTimeout(pushInventory, 30000).unref?.();
+    setInterval(pushInventory, 6 * 60 * 60 * 1000).unref?.();
+  }
   // applyRelayMode starts or stops the engine according to the relay mode, so
   // mode "off" stays stopped.
   await applyRelayMode();

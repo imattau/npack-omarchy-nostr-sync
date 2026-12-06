@@ -17,8 +17,37 @@ export function xdgConfigDir(home = homeDir()) {
   return process.env.XDG_CONFIG_HOME || join(home, ".config");
 }
 
-export function dotfileTargets(home = homeDir()) {
+// Paths that must never be synced as "dotfiles" however they are requested.
+const DENIED_SEGMENTS = new Set([".ssh", ".gnupg", ".aws", ".password-store", ".kube", ".docker", "gcloud", "1Password", "op", "keyrings", "nostr-sync", "NCC Browser"]);
+const DENIED_NAME = /(secret|token|credential|passw|\.key$|\.pem$|id_rsa|id_ed25519|nsec|\.kdbx$)/i;
+
+/** Validate user-defined targets: `{ id, path: "~/.config/...", group? }`. Returns only the safe ones. */
+export function sanitizeExtraTargets(extra, home = homeDir()) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(extra) ? extra : []) {
+    const id = String(item?.id || "");
+    const raw = String(item?.path || "");
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id) || seen.has(id)) continue;
+    if (!raw.startsWith("~/") || raw.includes("\0")) continue;
+    const parts = raw.slice(2).split("/");
+    if (parts.some((p) => !p || p === "." || p === "..")) continue;
+    if (parts.some((p) => DENIED_SEGMENTS.has(p))) continue;
+    if (DENIED_NAME.test(parts[parts.length - 1])) continue;
+    seen.add(id);
+    out.push({ id, group: "extra", path: join(home, ...parts) });
+  }
+  return out;
+}
+
+export function dotfileTargets(home = homeDir(), extra = []) {
   const cfg = xdgConfigDir(home);
+  const builtin = dotfileTargetsBuiltin(cfg);
+  const taken = new Set(builtin.map((t) => t.id));
+  return [...builtin, ...sanitizeExtraTargets(extra, home).filter((t) => !taken.has(t.id))];
+}
+
+function dotfileTargetsBuiltin(cfg) {
   return [
     { id: "hypr-bindings", group: "hyprBindings", path: join(cfg, "hypr", "bindings.conf") },
     { id: "alacritty-toml", group: "terminals", path: join(cfg, "alacritty", "alacritty.toml") },
@@ -167,7 +196,7 @@ export async function applyCustomPlugin(id, gzipped, expectedDigest = "", home =
 
 export async function readPortableDotfiles(groupOptions = {}, home = homeDir()) {
   const results = [];
-  for (const target of dotfileTargets(home)) {
+  for (const target of dotfileTargets(home, groupOptions.extra)) {
     if (groupOptions[target.group] === false) continue;
     const st = await lstat(target.path).catch(() => null);
     if (!st || !st.isFile() || st.isSymbolicLink() || st.size > MAX_DOTFILE_BYTES) continue;
@@ -184,8 +213,8 @@ export async function readPortableDotfiles(groupOptions = {}, home = homeDir()) 
   return results;
 }
 
-export async function applyPortableDotfile(item, home = homeDir()) {
-  const target = dotfileTargets(home).find((t) => t.id === item?.id);
+export async function applyPortableDotfile(item, home = homeDir(), extra = []) {
+  const target = dotfileTargets(home, extra).find((t) => t.id === item?.id);
   if (!target) return { ok: false, error: `Unknown dotfile target: ${item?.id}` };
   if (typeof item.content !== "string") return { ok: false, error: "Dotfile content must be text." };
   if (Buffer.byteLength(item.content, "utf8") > MAX_DOTFILE_BYTES) {

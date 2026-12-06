@@ -35,6 +35,8 @@ export function paths() {
     blossom: join(stateDir(), "blossom"),
     wallpapers: join(stateDir(), "wallpapers"),
     snapshots: join(stateDir(), "snapshots"),
+    history: join(stateDir(), "history"),
+    outbox: join(stateDir(), "outbox.json"),
     drops: join(stateDir(), "drops"),
     log: join(stateDir(), "daemon.log"),
   };
@@ -109,6 +111,7 @@ export function defaultConfig() {
       port: 7777,
       url: "",
       remoteUrl: "",
+      mirrors: [],
       remoteBlossomUrl: "",
       offLanFallback: false,
       autoDiscover: true,
@@ -127,6 +130,8 @@ export function defaultConfig() {
       drop: true,
       store: true,
       blossom: true,
+      session: true,
+      inventory: true,
       applyLook: true,
       applyAgents: true,
       applyAiConfigs: true,
@@ -151,6 +156,8 @@ export function defaultConfig() {
     aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
     drop: { history: [] },
     handoff: { history: [] },
+    session: { devices: {}, autoPush: false, lastResumedAt: 0 },
+    inventory: { devices: {} },
     nip65: {},
     store: {},
     createdAt: Date.now(),
@@ -181,6 +188,8 @@ export function migrateConfig(input) {
   };
   config.relay.autoConnect = config.relay.autoConnect === true;
   config.relay.offLanFallback = config.relay.offLanFallback === true;
+  config.relay.mirrors = (Array.isArray(config.relay.mirrors) ? config.relay.mirrors : [])
+    .map((u) => String(u).trim().replace(/\/+$/, "")).filter((u) => /^wss?:\/\/[^\s'"`$\\;|&<>@]{1,280}$/.test(u)).slice(0, 5);
   config.relay.remoteUrl = typeof config.relay.remoteUrl === "string" ? config.relay.remoteUrl.trim() : "";
   config.relay.remoteBlossomUrl = typeof config.relay.remoteBlossomUrl === "string" ? config.relay.remoteBlossomUrl.trim() : "";
   config.relay.port = sanitizeRelayPort(config.relay.port);
@@ -188,16 +197,34 @@ export function migrateConfig(input) {
   config.sync = {
     identities: true, look: true, customThemes: true, customPlugins: false,
     agents: true, aiConfigs: true, mcpConfigs: true, dotfiles: false, drop: true,
-    store: true, blossom: true,
+    store: true, blossom: true, session: true, inventory: true,
     applyLook: true, applyAgents: true, applyAiConfigs: true, applyDotfiles: false,
     autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),
   };
-  config.notify = { drops: true, peers: false, updates: false, ...(config.notify || {}) };
+  config.notify = { drops: true, peers: false, updates: false, sessions: true, undo: true, ...(config.notify || {}) };
   config.dotfiles = {
     hyprBindings: true, terminals: true, promptAndEditor: true, lastAppliedAt: 0, digests: {},
     ...(config.dotfiles || {}),
   };
+  if (!Array.isArray(config.dotfiles.extra)) config.dotfiles.extra = [];
+  if (!config.dotfiles.conflicts || typeof config.dotfiles.conflicts !== "object") config.dotfiles.conflicts = {};
+  // AI help with merge conflicts is opt-in: it sends the file to the agent's provider.
+  config.conflicts = { ai: "off", agent: "default", ...(config.conflicts || {}) };
+  if (!["off", "ask", "auto"].includes(config.conflicts.ai)) config.conflicts.ai = "off";
+  config.conflicts.agent = ["default", "claude", "codex", "opencode"].includes(config.conflicts.agent) ? config.conflicts.agent : "default";
+  config.inventory = { devices: {}, ...(config.inventory || {}) };
+  if (!config.inventory.devices || typeof config.inventory.devices !== "object") config.inventory.devices = {};
+  config.profile = { tags: [], exclude: { packages: [], webapps: [], themes: [], includeSystem: false }, ...(config.profile || {}) };
+  const ex = config.profile.exclude && typeof config.profile.exclude === "object" ? config.profile.exclude : {};
+  config.profile.exclude = {
+    packages: (Array.isArray(ex.packages) ? ex.packages : []).map(String).filter((g) => /^[a-zA-Z0-9@._+*?-]{1,100}$/.test(g)).slice(0, 200),
+    webapps: (Array.isArray(ex.webapps) ? ex.webapps : []).map(String).slice(0, 100),
+    themes: (Array.isArray(ex.themes) ? ex.themes : []).map(String).slice(0, 100),
+    includeSystem: ex.includeSystem === true,
+  };
+  if (!Array.isArray(config.profile.tags)) config.profile.tags = [];
+  config.profile.tags = config.profile.tags.map((t) => String(t).toLowerCase().replace(/[^a-z0-9_-]/g, "")).filter(Boolean).slice(0, 12);
   config.look = { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null, ...(config.look || {}) };
   config.agents = { lastAppliedAt: 0, lastRewireAt: 0, ...(config.agents || {}) };
   config.aiConfigs = { lastAppliedAt: 0, configs: {}, skills: {}, ...(config.aiConfigs || {}) };
@@ -205,8 +232,29 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.drop.history)) config.drop.history = [];
   config.handoff = { history: [], ...(config.handoff || {}) };
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
+  config.session = { devices: {}, autoPush: false, lastResumedAt: 0, ...(config.session || {}) };
+  if (!config.session.devices || typeof config.session.devices !== "object") config.session.devices = {};
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
+  config.storeConflicts = config.storeConflicts && typeof config.storeConflicts === "object" ? config.storeConflicts : {};
+  config.clipboard = { send: false, receive: false, ...(config.clipboard || {}) };
+  config.clipboard.send = config.clipboard.send === true;
+  config.clipboard.receive = config.clipboard.receive === true;
+  config.sync.clipboard = config.clipboard.send;
+  if (!Array.isArray(config.activity)) config.activity = [];
+  {
+    const p = config.pairing && typeof config.pairing === "object" ? config.pairing : {};
+    const devices = {};
+    for (const [k, v] of Object.entries(p.devices && typeof p.devices === "object" ? p.devices : {})) {
+      if (/^[0-9a-f]{64}$/.test(k)) devices[k] = { name: String(v?.name || "").slice(0, 60), addedAt: Number(v?.addedAt) || 0 };
+    }
+    const hosts = {};
+    for (const [k, v] of Object.entries(p.hosts && typeof p.hosts === "object" ? p.hosts : {})) {
+      if (/^[0-9a-f]{64}$/.test(k)) hosts[k] = { device: String(v?.device || "").slice(0, 60), at: Number(v?.at) || 0 };
+    }
+    config.pairing = { devices, hosts, enforce: p.enforce === true, useMachineAuth: p.useMachineAuth === true };
+  }
+  config.clock = Number.isFinite(config.clock) ? config.clock : 0;
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])
     .filter((identity) => identity && typeof identity.nsec === "string" && /^[0-9a-f]{64}$/.test(identity.nsec))

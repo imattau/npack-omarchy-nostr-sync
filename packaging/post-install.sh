@@ -27,11 +27,6 @@ was_installed=0
 if [[ -e "$target" || -L "$target" ]]; then
   if [[ -f "$target/$marker" ]]; then
     was_installed=1
-    if [[ -x "$target/daemon/run.sh" ]]; then
-      "$target/daemon/run.sh" --stop >/dev/null 2>&1 || true
-    fi
-    omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
-    rm -rf -- "$target"
   else
     echo "npack-omarchy-nostr-sync: $target already exists and is not npack-managed; leaving it alone." >&2
     echo "Run npack-omarchy-nostr-sync-activate --force to replace it with the npack copy." >&2
@@ -39,6 +34,30 @@ if [[ -e "$target" || -L "$target" ]]; then
   fi
 fi
 
+atomic_replace() {
+  local stage=$1 target=$2
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
+    mv -T -- "$stage" "$target"
+    return
+  fi
+  # Single renameat2(RENAME_EXCHANGE): both names exist at every instant.
+  if mv --exchange -T -- "$stage" "$target" 2>/dev/null; then
+    rm -rf -- "$stage"
+    return
+  fi
+  # Older coreutils: move aside, move in, roll back if the second step fails.
+  local old
+  old=$(mktemp -u "$(dirname "$target")/.nostr-sync-old.XXXXXX")
+  mv -T -- "$target" "$old"
+  if ! mv -T -- "$stage" "$target"; then
+    mv -T -- "$old" "$target"
+    return 1
+  fi
+  rm -rf -- "$old"
+}
+
+# Build and validate the replacement first: a failure here must not cost the
+# user a working plugin.
 mkdir -p "$plugins_dir"
 stage=$(mktemp -d "$plugins_dir/.npack-activate.XXXXXX")
 cleanup() { rm -rf -- "$stage"; }
@@ -47,7 +66,14 @@ cp -a "$payload/." "$stage/"
 : > "$stage/$marker"
 chmod +x "$stage/daemon/run.sh" "$stage/bin/omarchy-nostr-sync" "$stage/bin/omarchy-nostr-sync.mjs" 2>/dev/null || true
 omarchy plugin validate "$stage"
-mv -- "$stage" "$target"
+
+if [[ "$was_installed" -eq 1 ]]; then
+  if [[ -x "$target/daemon/run.sh" ]]; then
+    "$target/daemon/run.sh" --stop >/dev/null 2>&1 || true
+  fi
+  omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
+fi
+atomic_replace "$stage" "$target"
 trap - EXIT
 
 omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true

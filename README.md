@@ -114,14 +114,26 @@ omarchy-nostr-sync identity delete <pubkey>
 omarchy-nostr-sync identity reveal <pubkey>
 omarchy-nostr-sync store set notes:todo '{"text":"ship it"}'
 omarchy-nostr-sync store get notes:todo
-omarchy-nostr-sync store list
+omarchy-nostr-sync store list | conflicts | resolve <ns/key> local|remote
 omarchy-nostr-sync look push | apply
 omarchy-nostr-sync apply-bar
 omarchy-nostr-sync blob put <file> | get <sha256> <out> [key iv tag] | list
 omarchy-nostr-sync snapshot list [look|ai-configs|dotfiles] | restore <category> <id>
 omarchy-nostr-sync drop clip | file <path> | screenshot | pull [id] [--copy] | list | clear
-omarchy-nostr-sync dotfiles apply
+omarchy-nostr-sync dotfiles apply | diff <id> | history <id> | conflicts | resolve <id> mine|theirs|ai | accept <id>
+omarchy-nostr-sync dotfiles ai off|ask|auto [default|claude|codex|opencode]
 omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
+omarchy-nostr-sync session push [note] | list | show <device> | resume [device] [--dry-run] | auto on|off
+omarchy-nostr-sync relay mirror [add|remove <wss://relay>]   # extra relays carrying the same ciphertext; queued while offline
+omarchy-nostr-sync clipboard [send|receive on|off]      # live clipboard sync, off by default; short plain text only, secrets and password-manager copies are never sent
+omarchy-nostr-sync pair                                  # this desktop's npub, paired desktops
+omarchy-nostr-sync pair add <npub> [name]                # host: allow a new desktop and send it the group key (wrapped to its npub)
+omarchy-nostr-sync pair join <ws://host:7777> <host-npub> # new desktop: wait for the host, then join
+omarchy-nostr-sync pair revoke <npub> | pair enforce on|off
+omarchy-nostr-sync pair rotate                           # host: new group key, wrapped only to desktops still paired (use after revoke)
+omarchy-nostr-sync activity | activity undo [index]   # what other desktops changed here, with undo
+omarchy-nostr-sync inventory push | list | diff [device] | install [device] [--only=packages,aur,webapps,themes] [--yes]
+omarchy-nostr-sync profile | profile tag add|remove <tag> | profile exclude add|remove packages|webapps|themes <value> | profile system on|off
 omarchy-nostr-sync sync-now
 ```
 
@@ -167,3 +179,10 @@ omarchy agent look plugin ..
 The tests pin the cryptography against published vectors (BIP-340 and NIP-44 v2), exercise the relay, and run two engines that exchange an encrypted store document and an unrelated engine that cannot read it.
 
 `OMARCHY_SYNC_DRY_RUN=1` makes look/agent application a no-op, for tests. `OMARCHY_SYNC_SOCKET` overrides the control socket path.
+
+## Send to another desktop from a keybinding
+
+No binding is added for you. To send this desktop's session on a key, add to
+`~/.config/hypr/bindings.conf`:
+
+    bindd = SUPER ALT, S, Send session to other desktops, exec, omarchy-nostr-sync session push

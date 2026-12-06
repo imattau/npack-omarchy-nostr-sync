@@ -89,6 +89,64 @@ function commandFromArgv(argv) {
   }
   if (group === "dotfiles") {
     if (action === "apply") return { cmd: "dotfiles.apply" };
+    if (action === "conflicts") return { cmd: "dotfiles.conflicts" };
+    if (action === "resolve") return { cmd: "dotfiles.resolve", target: rest[0] || "", choice: rest[1] || "" };
+    if (action === "accept") return { cmd: "dotfiles.accept", target: rest[0] || "" };
+    if (action === "diff") return { cmd: "dotfiles.diff", target: rest[0] || "" };
+    if (action === "history") return { cmd: "dotfiles.history", target: rest[0] || "" };
+    if (action === "ai") return { cmd: "dotfiles.ai", mode: rest[0], agent: rest[1] };
+  }
+  if (group === "clipboard") {
+    if (action === "send" || action === "receive") return { cmd: "clipboard.set", [action]: rest[0] === "on" };
+    return { cmd: "clipboard.get" };
+  }
+  if (group === "pair") {
+    if (action === "add") return { cmd: "pair.add", npub: rest[0] || "", name: rest.slice(1).join(" ") };
+    if (action === "revoke") return { cmd: "pair.revoke", npub: rest[0] || "" };
+    if (action === "join") return { cmd: "pair.join", url: rest[0] || "", host: rest[1] || "" };
+    if (action === "rotate") return { cmd: "pair.rotate" };
+    if (action === "enforce") return { cmd: "pair.enforce", on: rest[0] === "on" };
+    return { cmd: "pair.info" };
+  }
+  if (group === "activity") {
+    if (action === "undo") return { cmd: "activity.undo", index: Number(rest[0]) || 0 };
+    return { cmd: "activity.list" };
+  }
+  if (group === "relay" && action === "mirror") {
+    const verb = rest[0];
+    if (verb === "add" || verb === "remove") return { cmd: "relay.mirrors", action: verb, url: rest[1] || "" };
+    return { cmd: "relay.mirrors" };
+  }
+  if (group === "inventory") {
+    if (action === "push") return { cmd: "inventory.push" };
+    if (action === "diff") return { cmd: "inventory.diff", device: rest[0] || "" };
+    if (action === "install") {
+      const flags = rest.filter((a) => a.startsWith("--"));
+      const device = rest.find((a) => !a.startsWith("--")) || "";
+      const only = flags.filter((f) => f.startsWith("--only=")).flatMap((f) => f.slice(7).split(","));
+      return { cmd: "inventory.install", device, confirm: flags.includes("--yes"), only };
+    }
+    return { cmd: "inventory.list" };
+  }
+  if (group === "profile") {
+    if (action === "tag" || action === "exclude") {
+      const verb = rest[0] === "remove" ? "remove" : "add";
+      const rem = rest.slice(1);
+      if (action === "tag") return { cmd: "profile.set", kind: "tag", value: rem[0] || "", add: verb === "add" };
+      return { cmd: "profile.set", kind: rem[0] || "", value: rem[1] || "", add: verb === "add" };
+    }
+    if (action === "system") return { cmd: "profile.set", kind: "system", add: rest[0] === "on" };
+    return { cmd: "profile.get" };
+  }
+  if (group === "session") {
+    if (action === "push") return { cmd: "session.push", note: rest.join(" ") };
+    if (action === "auto") return { cmd: "session.auto", enabled: rest[0] ? rest[0] === "on" : undefined, notify: rest[1] === "notify" ? rest[2] === "on" : undefined };
+    if (action === "show") return { cmd: "session.show", device: rest[0] || "" };
+    if (action === "resume") {
+      const dryRun = rest.includes("--dry-run") || rest.includes("-n");
+      return { cmd: "session.resume", device: rest.filter((a) => !a.startsWith("-"))[0] || "", dryRun };
+    }
+    return { cmd: "session.list" };
   }
   if (group === "handoff") {
     if (action === "push") return { cmd: "handoff.push", repoPath: rest[0] || process.cwd(), note: rest.slice(1).join(" ") };
@@ -97,6 +155,8 @@ function commandFromArgv(argv) {
   }
   if (group === "store" || group === "kv") {
     if (action === "list") return { cmd: "store.list" };
+    if (action === "conflicts") return { cmd: "store.conflicts" };
+    if (action === "resolve") return { cmd: "store.resolve", target: rest[0] || "", choice: rest[1] || "" };
     if (action === "get") {
       const [ns, key] = splitKey(rest[0]);
       return { cmd: "store.get", ns, key };
@@ -168,4 +228,4 @@ socket.on("error", (error) => {
 setTimeout(() => {
   process.stderr.write("omarchy-nostr-sync: no answer from the daemon\n");
   process.exit(1);
-}, 15000);
+}, request.cmd === "pair.join" ? 135000 : 15000);
