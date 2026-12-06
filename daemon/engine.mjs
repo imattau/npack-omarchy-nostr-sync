@@ -46,7 +46,7 @@ import {
   readPortableMcpConfigs,
   applyPortableMcpConfig,
 } from "./ai-configs.mjs";
-import { captureSession, planResume, resumeSession, SESSION_VERSION } from "./session.mjs";
+import { captureSession, planResume, resumeSession, repoIsClean, fromPortablePath, SESSION_VERSION } from "./session.mjs";
 import { captureGitHandoff, applyGitHandoff, MAX_HANDOFF_HISTORY } from "./handoff.mjs";
 import {
   captureCustomTheme,
@@ -1749,6 +1749,7 @@ export class SyncEngine {
       head: captured.head,
       note: captured.note,
       untrackedCount: captured.untrackedCount,
+      unpushedCommits: captured.unpushedCommits || 0,
       patchBytes: captured.patchBytes,
       digest: captured.digest,
       sender: this.config.deviceName,
@@ -1770,6 +1771,20 @@ export class SyncEngine {
     if (!this.config.sync.session) return { ok: false, error: "Session sync is turned off." };
     const captured = await captureSession({ home: homedir(), ...deps });
     const device = this.config.deviceName;
+    // Repos with uncommitted or unpushed work travel as handoffs so resume can
+    // rebuild them. Failures are recorded per repo and never block the session.
+    if (deps.withRepos !== false && this.config.sync.blossom && this.blossom) {
+      for (const repo of captured.repos) {
+        if (!repo.dirtyFiles && !repo.unpushed) continue;
+        try {
+          const res = await this.pushHandoff(fromPortablePath(repo.root, homedir()), `session from ${device}`);
+          if (res.ok) repo.handoffId = res.handoff.id;
+          else repo.handoffError = String(res.error || "handoff failed").slice(0, 200);
+        } catch (error) {
+          repo.handoffError = String(error.message || error).slice(0, 200);
+        }
+      }
+    }
     const payload = { ...captured, device, note: String(note || "").slice(0, 240) };
     const docId = `session:${safePart(device)}`;
     this.sessionDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
@@ -1804,9 +1819,28 @@ export class SyncEngine {
     }
     const home = homedir();
     const plan = planResume(session, { home, exists: (p) => existsSync(p), ...deps });
-    if (dryRun) return { ok: true, dryRun: true, from: session.device, capturedAt: session.capturedAt, plan };
-    const result = await resumeSession(plan, deps);
-    return { ok: true, from: session.device, capturedAt: session.capturedAt, plan, ...result };
+
+    // Rebuild repo state first so terminals open on the right code.
+    const repoResults = [];
+    for (const repo of session.repos || []) {
+      if (!repo.handoffId) continue;
+      const path = fromPortablePath(repo.root, home);
+      const entry = { repo: repo.name, path, handoffId: repo.handoffId };
+      if (!existsSync(path)) {
+        repoResults.push({ ...entry, status: "skipped", reason: "repo is not cloned here" });
+      } else if (!(await repoIsClean(path))) {
+        repoResults.push({ ...entry, status: "skipped", reason: "this checkout has local changes; leaving it alone" });
+      } else if (dryRun) {
+        repoResults.push({ ...entry, status: "would-apply" });
+      } else {
+        const res = await this.pullHandoff(repo.handoffId, path).catch((error) => ({ ok: false, error: String(error.message || error) }));
+        repoResults.push({ ...entry, status: res.ok ? "applied" : "failed", detail: res.ok ? { commits: res.commits, patchApplied: res.patchApplied, untrackedApplied: res.untrackedApplied, baseMismatch: res.baseMismatch } : undefined, reason: res.ok ? undefined : res.error });
+      }
+    }
+    if (dryRun) return { ok: true, dryRun: true, from: session.device, capturedAt: session.capturedAt, plan, repoResults };
+    // Tests apply repo state without opening real windows.
+    const result = process.env.OMARCHY_SYNC_NO_LAUNCH === "1" ? { launched: [], failed: [], launchSkipped: true } : await resumeSession(plan, deps);
+    return { ok: true, from: session.device, capturedAt: session.capturedAt, plan, repoResults, ...result };
   }
 
   async pullHandoff(handoffId, repoPath) {

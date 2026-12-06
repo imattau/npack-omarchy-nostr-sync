@@ -217,6 +217,12 @@ export async function captureSession({
   };
 }
 
+/** True when the checkout at `path` has no uncommitted changes (and is a git repo). */
+export async function repoIsClean(path, { git = run } = {}) {
+  const res = await git("git", ["-C", path, "status", "--porcelain"]);
+  return res.ok && res.stdout.trim() === "";
+}
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
