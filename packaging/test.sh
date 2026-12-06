@@ -47,8 +47,6 @@ for script in activate post-install; do
     echo "skip - $script: gap check (move-aside fallback is two renames, a brief gap is inherent; saw $(cat "$T/misses") misses)"
   elif [ "$(cat "$T/misses")" = 0 ]; then ok "$script: folder never missing across 5 updates"
   else bad "$script: folder missing in $(cat "$T/misses") polls"; fi
-  false && [ "$(cat "$T/misses")" = 0 ] && ok "$script: folder never missing across 5 updates" \
-    || bad "$script: folder missing in $(cat "$T/misses") polls"
   ls -A "$P" | grep -q "nostr-sync-old\|npack-activate" && bad "$script: leftover temp dirs" || ok "$script: no leftover temp dirs"
 
   # failed validation must keep the working plugin
