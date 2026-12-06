@@ -29,14 +29,16 @@ install -m 0755 "$repo_root/packaging/post-install.sh" "$root/share/npack-omarch
 
 install -m 0644 \
   "$repo_root/manifest.json" \
-  "$repo_root/BarWidget.qml" \
-  "$repo_root/SyncPopup.qml" \
-  "$repo_root/FoldersTab.qml" \
-  "$repo_root/Service.qml" \
-  "$repo_root/PlainText.qml" \
   "$repo_root/LICENSE" \
   "$repo_root/README.md" \
   "$plugin/"
+
+# Every root QML component is part of the payload. Keep this a glob: the popup
+# loads its tabs and subviews by filename, and a missing file fails the whole
+# panel with "X is not a type".
+for file in "$repo_root"/*.qml; do
+  install -m 0644 "$file" "$plugin/$(basename "$file")"
+done
 
 install -m 0644 "$repo_root/i18n/en.json" "$plugin/i18n/"
 

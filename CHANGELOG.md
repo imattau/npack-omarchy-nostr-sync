@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1
+
+- Fix: the 0.10.0 npack payload shipped `SyncPopup.qml` without the tab and subview QML files it loads (`InviteView.qml`, `Nip65View.qml`, `SessionsTab.qml`, `ParityTab.qml`, and the rest), so the panel failed to load with "X is not a type". The packager now copies every root `*.qml` component instead of a hand-maintained list, and the release archive is checked to contain all 17.
+
 ## 0.10.0
 
 - Synced Folders: a new panel tab and `folders` commands carry chosen folders between desktops as git snapshots. Two-way, push-only or pull-only per folder; auto sync; exclude patterns; per-desktop opt-in; visible conflicts with Keep mine / Use theirs / Try again.
