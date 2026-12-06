@@ -23,7 +23,7 @@ PORT=${PORT:-7791}
 node "$T/mk.mjs" "$T/A" host laptop $PORT && node "$T/mk.mjs" "$T/B" join desktop $PORT "$T/A/cfg/omarchy/nostr-sync/config.json" || exit 1
 [ -f "$T/B/cfg/omarchy/nostr-sync/config.json" ] || { echo "config not written"; exit 1; }
 run() { local d=$1; shift; env -i HOME="$HOME" PATH="$T/bin:/usr/bin" XDG_CONFIG_HOME="$T/$d/cfg" XDG_STATE_HOME="$T/$d/state" \
-  OMARCHY_SYNC_SOCKET="$T/$d.sock" OMARCHY_SYNC_NO_WATCHDOG=1 OMARCHY_SYNC_AVAHI_PID="$T/$d.pid" \
+  OMARCHY_SYNC_SOCKET="$T/$d.sock" OMARCHY_SYNC_NO_WATCHDOG=1 OMARCHY_SYNC_NO_NOTIFY=1 OMARCHY_SYNC_NO_WATCHERS=1 OMARCHY_SYNC_AVAHI_PID="$T/$d.pid" \
   HYPRLAND_INSTANCE_SIGNATURE="${HYPRLAND_INSTANCE_SIGNATURE:-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" "$@"; }
 cli() { local d=$1; shift; run "$d" node "$repo/bin/omarchy-nostr-sync.mjs" "$@"; }
 stop() { for d in A B; do run $d node "$repo/daemon/sync-daemon.mjs" --stop; done; rm -rf "$T"; }

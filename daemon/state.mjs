@@ -152,7 +152,7 @@ export function defaultConfig() {
     aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
     drop: { history: [] },
     handoff: { history: [] },
-    session: { devices: {} },
+    session: { devices: {}, autoPush: false, lastResumedAt: 0 },
     nip65: {},
     store: {},
     createdAt: Date.now(),
@@ -195,7 +195,7 @@ export function migrateConfig(input) {
     autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),
   };
-  config.notify = { drops: true, peers: false, updates: false, ...(config.notify || {}) };
+  config.notify = { drops: true, peers: false, updates: false, sessions: true, ...(config.notify || {}) };
   config.dotfiles = {
     hyprBindings: true, terminals: true, promptAndEditor: true, lastAppliedAt: 0, digests: {},
     ...(config.dotfiles || {}),
@@ -207,7 +207,7 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.drop.history)) config.drop.history = [];
   config.handoff = { history: [], ...(config.handoff || {}) };
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
-  config.session = { devices: {}, ...(config.session || {}) };
+  config.session = { devices: {}, autoPush: false, lastResumedAt: 0, ...(config.session || {}) };
   if (!config.session.devices || typeof config.session.devices !== "object") config.session.devices = {};
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};

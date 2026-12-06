@@ -92,6 +92,7 @@ function commandFromArgv(argv) {
   }
   if (group === "session") {
     if (action === "push") return { cmd: "session.push", note: rest.join(" ") };
+    if (action === "auto") return { cmd: "session.auto", enabled: rest[0] ? rest[0] === "on" : undefined, notify: rest[1] === "notify" ? rest[2] === "on" : undefined };
     if (action === "show") return { cmd: "session.show", device: rest[0] || "" };
     if (action === "resume") {
       const dryRun = rest.includes("--dry-run") || rest.includes("-n");

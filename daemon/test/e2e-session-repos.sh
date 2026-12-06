@@ -45,7 +45,7 @@ JS
 PORT=${PORT:-7792}
 node "$T/mk.mjs" "$T/Ahome" host laptop $PORT && node "$T/mk.mjs" "$T/Bhome" join desktop $PORT "$T/Ahome/.config/omarchy/nostr-sync/config.json" || exit 1
 run() { local d=$1; shift; env -i HOME="$T/${d}home" PATH="$T/bin:/usr/bin" OMARCHY_SYNC_SOCKET="$T/$d.sock" OMARCHY_SYNC_NO_WATCHDOG=1 \
-  OMARCHY_SYNC_NO_LAUNCH=1 OMARCHY_SYNC_AVAHI_PID="$T/$d.pid" XDG_RUNTIME_DIR="$T" "$@"; }
+  OMARCHY_SYNC_NO_LAUNCH=1 OMARCHY_SYNC_NO_WATCHERS=1 ${NOTIFY_ENV:-OMARCHY_SYNC_NO_NOTIFY=1} OMARCHY_SYNC_AVAHI_PID="$T/$d.pid" XDG_RUNTIME_DIR="$T" "$@"; }
 cli() { local d=$1; shift; run "$d" node "$repo/bin/omarchy-nostr-sync.mjs" "$@"; }
 stop() { for d in A B; do run $d node "$repo/daemon/sync-daemon.mjs" --stop; done; for c in $(pgrep -P $WIN); do pkill -P $c; done; pkill -P $WIN 2>/dev/null; kill $WIN 2>/dev/null; rm -rf "$T"; }
 trap stop EXIT
@@ -53,11 +53,24 @@ fail() { echo "FAIL - $*"; exit 1; }
 (run A node "$repo/daemon/sync-daemon.mjs" >"$T/A.log" 2>&1 &); sleep 2
 (run B node "$repo/daemon/sync-daemon.mjs" >"$T/B.log" 2>&1 &); sleep 4
 
+if [ "${NOTIFY:-off}" = auto ]; then
+  # Fake notify-send: records the call and "clicks" Continue.
+  printf '#!/bin/sh\necho "$@" >> "%s/notify.log"\necho continue\n' "$T" > "$T/bin/notify-send"; chmod +x "$T/bin/notify-send"
+fi
 out=$(cli A session push "e2e")
 echo "$out" | grep -q '"handoffId"' || fail "push did not attach a repo handoff: $out"
 sleep 4
 cli B session list | grep -q '"device": "laptop"' || fail "session did not reach desktop"
 
+if [ "${NOTIFY:-off}" = auto ]; then
+  for i in 1 2 3 4 5 6; do grep -q . "$T/notify.log" 2>/dev/null && break; sleep 1; done
+  grep -q "Continue from laptop?" "$T/notify.log" || fail "no Continue notification on desktop"
+  sleep 2
+  [ "$(git -C "$T/Bhome/Work/proj" rev-parse HEAD)" = "$(git -C "$T/Ahome/Work/proj" rev-parse HEAD)" ] || fail "clicking Continue did not rebuild the repo"
+  [ "$(cat "$T/Bhome/Work/proj/c.txt")" = new ] || fail "untracked file missing after Continue"
+  echo "ok - notification arrived, Continue rebuilt the repo with no manual resume"
+  exit 0
+fi
 dry=$(cli B session resume --dry-run)
 echo "$dry" | grep -q '"would-apply"' || fail "dry run should plan to apply the repo: $dry"
 [ -z "$(git -C "$T/Bhome/Work/proj" status --porcelain)" ] || fail "dry run modified the repo"

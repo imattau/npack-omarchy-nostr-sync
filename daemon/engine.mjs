@@ -641,6 +641,7 @@ export class SyncEngine {
           this.sessionDocsCache.set(docId, { payload, updatedAt });
           this.config.session.devices[payload.device] = payload;
           needsSave = true;
+          if (payload.device !== this.config.deviceName) this.onSessionReceived?.(payload);
         }
       }
     } else if (docId.startsWith("handoff:")) {
@@ -1839,6 +1840,8 @@ export class SyncEngine {
     }
     if (dryRun) return { ok: true, dryRun: true, from: session.device, capturedAt: session.capturedAt, plan, repoResults };
     // Tests apply repo state without opening real windows.
+    this.config.session.lastResumedAt = Date.now();
+    this.persist();
     const result = process.env.OMARCHY_SYNC_NO_LAUNCH === "1" ? { launched: [], failed: [], launchSkipped: true } : await resumeSession(plan, deps);
     return { ok: true, from: session.device, capturedAt: session.capturedAt, plan, repoResults, ...result };
   }

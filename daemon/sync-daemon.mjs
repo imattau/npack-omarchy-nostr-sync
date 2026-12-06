@@ -38,6 +38,8 @@ import {
 } from "./blossom.mjs";
 import { createWebSocketServer, connectWebSocket } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
+import { LockWatcher, watchSleep } from "./autopush.mjs";
+import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
 
@@ -59,6 +61,10 @@ let orphanTicks = 0;
 let broadcastTimer = null;
 let relayStartedAt = 0;
 let applyModeTimer = null;
+let lockWatcher = null;
+let sleepWatcher = null;
+const sessionNotified = new Map(); // device -> capturedAt already offered
+const SESSION_FRESH_MS = 15 * 60 * 1000;
 const deadRemotes = new Map(); // "host:port" -> expiresAtMs
 const DEAD_REMOTE_TTL_MS = 20_000;
 const recentActivity = [];
@@ -727,6 +733,14 @@ async function handleCommand(command) {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
       }
+      case "session.auto": {
+        if (command.enabled !== undefined) config.session.autoPush = command.enabled === true;
+        if (command.notify !== undefined) config.notify.sessions = command.notify === true;
+        saveConfig(config);
+        applySessionAutomation();
+        broadcastStatus();
+        return { id, ok: true, data: { autoPush: config.session.autoPush, notify: config.notify.sessions !== false } };
+      }
       case "session.list": {
         return { id, ok: true, data: { sessions: engine.listSessions() } };
       }
@@ -1016,6 +1030,64 @@ async function startControl() {
   log(`control socket at ${SOCKET}`);
 }
 
+/**
+ * Offer to continue another desktop's session. Relay replay at connect time
+ * delivers old documents, so only fresh sessions pop a notification unless the
+ * user just unlocked ("welcome back").
+ */
+async function offerSession(session, { welcomeBack = false } = {}) {
+  if (!session || session.device === config.deviceName) return;
+  if (config.notify.sessions === false) return;
+  if ((sessionNotified.get(session.device) || 0) >= session.capturedAt) return;
+  if (!welcomeBack && Date.now() - session.capturedAt > SESSION_FRESH_MS) return;
+  sessionNotified.set(session.device, session.capturedAt);
+  const terminals = session.windows.reduce((n, w) => n + (w.procs?.length || 0), 0);
+  const choice = await notifyWithActions({
+    title: welcomeBack ? `Welcome back. Continue from ${session.device}?` : `Continue from ${session.device}?`,
+    body: `${terminals} terminal${terminals === 1 ? "" : "s"}, ${(session.repos || []).length} repo${(session.repos || []).length === 1 ? "" : "s"}${session.note ? ` · ${session.note}` : ""}`,
+    actions: [{ id: "continue", label: "Continue" }],
+  });
+  if (choice === "continue") {
+    const result = await engine.resumeSession(session.device);
+    log(`session resume from ${session.device}: ${result.ok ? "ok" : result.error}`);
+  }
+}
+
+async function pushSessionAuto(reason) {
+  try {
+    const res = await engine.pushSession(`auto: ${reason}`);
+    log(`session push (${reason}): ${res.ok ? (res.published ? "published" : "queued") : res.error}`);
+    if (res.ok && config.notify.sessions !== false && reason === "lock") {
+      sendDesktopNotification({ title: "Session parked", body: "Other desktops can continue from here.", urgency: "low" });
+    }
+  } catch (error) {
+    log(`session push (${reason}) failed: ${error.message}`);
+  }
+}
+
+/** (Re)start lock/suspend watchers according to config.session.autoPush. */
+function applySessionAutomation() {
+  if (lockWatcher) lockWatcher.stop();
+  if (sleepWatcher) sleepWatcher.stop();
+  lockWatcher = sleepWatcher = null;
+  if (process.env.OMARCHY_SYNC_NO_WATCHERS === "1") return;
+  const welcomeBack = () => {
+    const newest = Object.values(config.session.devices)
+      .filter((s) => s.device !== config.deviceName && s.capturedAt > (config.session.lastResumedAt || 0))
+      .sort((a, b) => b.capturedAt - a.capturedAt)[0];
+    if (newest) offerSession(newest, { welcomeBack: true });
+  };
+  // Unlock is useful even when this desktop does not push its own session.
+  lockWatcher = new LockWatcher({
+    onLock: () => { if (config.session.autoPush) pushSessionAuto("lock"); },
+    onUnlock: welcomeBack,
+  });
+  lockWatcher.start();
+  if (config.session.autoPush) {
+    sleepWatcher = watchSleep({ onSleep: () => pushSessionAuto("suspend") });
+  }
+}
+
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -1027,6 +1099,8 @@ async function shutdown() {
   }
   if (discovery) discovery.stop();
   if (engine) engine.stop();
+  if (lockWatcher) lockWatcher.stop();
+  if (sleepWatcher) sleepWatcher.stop();
   for (const socket of clients) socket.destroy();
   if (control) {
     await new Promise((resolve) => control.close(resolve));
@@ -1134,7 +1208,9 @@ async function main() {
     },
   });
 
+  engine.onSessionReceived = (session) => { offerSession(session).catch(() => {}); };
   await startControl();
+  applySessionAutomation();
   // applyRelayMode starts or stops the engine according to the relay mode, so
   // mode "off" stays stopped.
   await applyRelayMode();
