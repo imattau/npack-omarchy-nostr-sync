@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.8.0
+
+Seamless machine swapping (see PLAN.md for the full list and known limits).
+
+- Session handoff: capture open windows, terminals, Claude Code sessions and git state; resume on another desktop (`session ...`), with automatic push on lock/suspend (opt-in).
+- Machine parity: inventory of packages, AUR, web apps and themes; reviewable install plan that never runs without confirmation (`inventory ...`, `profile ...`).
+- Dotfiles: three-way merge, per-host sections, config history, optional AI conflict help (off by default).
+- Trust and reach: pairing by npub, relay auth (NIP-42, opt-in), group key rotation, extra relays with a persistent outbox, hybrid logical clock for store writes with visible conflicts.
+- Opt-in clipboard sync (off by default; refuses secrets).
+- Activity feed with undo; "Continue from <device>?" notifications.
+- Reliability: daemon restart backoff, orphaned avahi reaper, atomic plugin activation scripts in `packaging/`.
+- Panel split into tab files; new Sessions and "Parity, Pairing & Conflicts" tabs.
+
+Upgrade notes: nothing changes in how existing desktops sync until you turn features on. `pair enforce on` locks the relay to paired desktops, so pair every desktop first. npack must ship `packaging/` for the atomic activation fix to survive `npack update`.
