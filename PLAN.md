@@ -32,10 +32,23 @@ Sync today means "keep settings equal". Swapping machines also needs:
 - [x] Handoff: `git diff --binary HEAD`, `--3way` fallback, base-HEAD mismatch
       reported, tests in `daemon/test/handoff.test.mjs`. (staged-vs-unstaged still open)
 - [ ] Handoff: bundle unpushed commits via `git bundle` (optional field).
-- [~] Diagnose daemon restart churn. Finding: restarts come in pairs (start, then
-      "shutting down" 1 s later, then start again), consistent with two Service
-      instances overlapping on a shell/plugin reload and fighting over the control
-      socket. Not yet reproduced; next step is logging pid and ppid at startup.
+- [x] Diagnose daemon restart churn. Root cause: not the daemon. The shell
+      watches the plugin folder ("Local plugin changed" x~30 per replacement) and
+      recreates Service.qml, which kills and restarts the daemon. An npack
+      install/activation rewrites the folder (the activate script does
+      `rm -rf` then `mv`), producing shutdown/start pairs. A separate 55-minute
+      window (10:40-11:35) crash-looped 810 times on a missing `blossom.mjs`
+      (partial install). Not host-election flapping: a yield never logs
+      "shutting down".
+- [x] Service.qml: exponential backoff (4s up to 5 min, reset after a 30s run)
+      instead of a fixed 4s retry loop.
+- [x] Reap orphaned `avahi-publish-service` (pidfile + cmdline check). Found one
+      still advertising a dead relay under an old identity, parented to systemd.
+- [ ] npack activate script: swap the plugin folder atomically (rename old aside,
+      rename new in) so the shell never sees a missing or partial plugin. Lives
+      outside this repo (`~/.local/bin/npack-omarchy-nostr-sync-activate`).
+- [ ] Debounce: make the daemon tolerate a Service recreate within ~2s instead of
+      a full stop/start (relay, avahi and discovery all drop and re-form).
 - [ ] "Applied look from <device>. Undo" notification backed by snapshots.
 - [~] Restore `daemon/test/` (started: handoff tests only; crypto/relay/engine tests still missing) (README references it; absent in the shipped copy).
 - [ ] Split `SyncPopup.qml` into per-card components.

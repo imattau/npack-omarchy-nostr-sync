@@ -19,11 +19,17 @@ Item {
   // (for example during a plugin reload); wait before trying again.
   property int exitDelay: 4000
   property bool started: false
+  // Consecutive short-lived crashes. A run that survives 30s resets it, so a
+  // broken or half-installed plugin backs off to one retry per 5 minutes
+  // instead of respawning (and logging a stack trace) every 4 seconds.
+  property int failures: 0
+  property double startedAtMs: 0
 
   function startDaemon() {
     if (root.started || root.pluginDir === "") return
     daemon.command = ["/bin/sh", root.launcher]
     root.started = true
+    root.startedAtMs = Date.now()
     daemon.running = true
   }
 
@@ -42,7 +48,12 @@ Item {
 
     onExited: function(exitCode, exitStatus) {
       root.started = false
-      root.exitDelay = exitCode === 0 ? 10000 : 4000
+      if (exitCode === 0) {
+        root.exitDelay = 10000
+      } else {
+        root.failures = (Date.now() - root.startedAtMs > 30000) ? 1 : root.failures + 1
+        root.exitDelay = Math.min(300000, 4000 * Math.pow(2, Math.min(root.failures - 1, 6)))
+      }
       restartTimer.restart()
       if (exitCode !== 0) console.warn("nostr-sync: daemon exited with", exitCode)
     }
