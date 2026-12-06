@@ -63,6 +63,7 @@ import { sendDesktopNotification, notifyWithActions } from "./notify.mjs";
 import { ConfigHistory } from "./history.mjs";
 import { planDotfileApply } from "./dotmerge.mjs";
 import { aiResolve } from "./aiconflict.mjs";
+import { HybridClock, judgeStoreWrite } from "./hlc.mjs";
 import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
 import {
   captureClipboard,
@@ -129,6 +130,7 @@ export class SyncEngine {
     this.handoffDocsCache = new Map();
     this.sessionDocsCache = new Map();
     this.inventoryDocsCache = new Map();
+    this.clock = new HybridClock({ last: Number(config.clock) || 0 });
     this.history = paths?.history ? new ConfigHistory(paths.history) : null;
     this.aiConfigApplying = false;
     this.dotfileApplying = false;
@@ -483,6 +485,8 @@ export class SyncEngine {
 
   applyRemote(docId, payload, updatedAt, author, device = "") {
     let needsSave = false;
+    // Fold the sender's timestamp into our clock so our next write orders after it.
+    if (!this.clock.observe(updatedAt)) this.log(`ignoring clock of ${device || "a desktop"}: ${docId} is dated far in the future`);
     if (docId.startsWith("identity:")) {
       const pubkey = docId.slice("identity:".length);
       const identity = findIdentity(this.config, pubkey);
@@ -751,7 +755,21 @@ export class SyncEngine {
         }
       } else if (payload && Object.prototype.hasOwnProperty.call(payload, "value")) {
         const existing = this.config.store[key];
-        if (!existing || updatedAt > existing.updatedAt) {
+        const verdict = judgeStoreWrite(existing, { value: payload.value, updatedAt, parent: payload.parent });
+        if (verdict.conflict) {
+          // Both desktops changed this key from versions the other never saw. The newer write still wins so the
+          // group converges, but the other value is kept so the user can pick.
+          const winnerIsRemote = verdict.accept;
+          this.config.storeConflicts[key] = {
+            local: { value: existing.value, updatedAt: existing.updatedAt },
+            remote: { value: payload.value, updatedAt, device },
+            winner: winnerIsRemote ? "remote" : "local",
+            at: Date.now(),
+          };
+          this.log(`store ${key}: concurrent edits (kept the ${winnerIsRemote ? "incoming" : "local"} value; both saved)`);
+          needsSave = true;
+        }
+        if (verdict.accept) {
           this.config.store[key] = { value: payload.value, updatedAt };
           needsSave = true;
         }
@@ -2113,12 +2131,27 @@ export class SyncEngine {
     const name = safePart(key);
     if (!ns || !name) return { ok: false, error: "A namespace and key are required." };
     const docId = `store:${ns}/${name}`;
-    const updatedAt = Date.now();
+    const updatedAt = this.clock.tick();
+    const parent = this.config.store[`${ns}/${name}`]?.updatedAt || 0;
     this.config.store[`${ns}/${name}`] = { value, updatedAt };
+    this.config.clock = this.clock.last;
     this.persist();
     this.mirrorStore();
-    this.publishNow(docId, { value }, updatedAt);
+    this.publishNow(docId, { value, parent }, updatedAt);
     return { ok: true, key: `${ns}/${name}` };
+  }
+
+  /** Resolve a recorded store conflict: keep "local" or "remote"; the choice is written as a fresh edit so every desktop converges on it. */
+  resolveStoreConflict(fullKey, choice) {
+    const conflict = this.config.storeConflicts[fullKey];
+    if (!conflict) return { ok: false, error: `No conflict recorded for ${fullKey}.` };
+    if (choice !== "local" && choice !== "remote") return { ok: false, error: 'Choose "local" or "remote".' };
+    const [ns, ...rest] = fullKey.split("/");
+    const value = choice === "local" ? conflict.local.value : conflict.remote.value;
+    delete this.config.storeConflicts[fullKey];
+    const res = this.setStore(ns, rest.join("/"), value);
+    this.changed();
+    return { ok: res.ok, key: fullKey, resolved: choice, error: res.error };
   }
 
   deleteStore(namespace, key) {
@@ -2126,8 +2159,10 @@ export class SyncEngine {
     const name = safePart(key);
     const full = `${ns}/${name}`;
     if (!this.config.store[full]) return { ok: false, error: "No such key." };
-    const updatedAt = Date.now();
+    const updatedAt = this.clock.tick();
     delete this.config.store[full];
+    delete this.config.storeConflicts[full];
+    this.config.clock = this.clock.last;
     this.persist();
     this.mirrorStore();
     this.publishNow(`store:${full}`, { deleted: true }, updatedAt);

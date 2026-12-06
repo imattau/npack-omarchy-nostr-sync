@@ -272,6 +272,7 @@ function statusSnapshot() {
   }));
   snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
   snapshot.conflictAi = config.conflicts?.ai || "off";
+  snapshot.storeConflicts = Object.keys(config.storeConflicts || {});
   {
     const mine = config.inventory?.devices?.[config.deviceName];
     snapshot.parity = mine
@@ -750,6 +751,13 @@ async function handleCommand(command) {
       case "session.push": {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
+      }
+      case "store.conflicts": {
+        const list = Object.entries(config.storeConflicts).map(([k, c]) => ({ key: k, winner: c.winner, local: c.local, remote: c.remote, at: c.at }));
+        return { id, ok: true, data: { conflicts: list } };
+      }
+      case "store.resolve": {
+        return { id, ...engine.resolveStoreConflict(String(command.target || ""), String(command.choice || "")) };
       }
       case "inventory.push": {
         return { id, ...(await engine.pushInventory()) };

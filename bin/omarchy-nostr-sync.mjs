@@ -134,6 +134,8 @@ function commandFromArgv(argv) {
   }
   if (group === "store" || group === "kv") {
     if (action === "list") return { cmd: "store.list" };
+    if (action === "conflicts") return { cmd: "store.conflicts" };
+    if (action === "resolve") return { cmd: "store.resolve", target: rest[0] || "", choice: rest[1] || "" };
     if (action === "get") {
       const [ns, key] = splitKey(rest[0]);
       return { cmd: "store.get", ns, key };

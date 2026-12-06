@@ -10,6 +10,7 @@ Rectangle {
 
   readonly property var parity: root && root.status && root.status.parity ? root.status.parity : []
   readonly property var conflicts: root && root.status && root.status.conflicts ? root.status.conflicts : []
+  readonly property var storeConflicts: root && root.status && root.status.storeConflicts ? root.status.storeConflicts : []
   readonly property string conflictAi: root && root.status && root.status.conflictAi ? root.status.conflictAi : "off"
 
   width: parent ? parent.width : 0
@@ -170,6 +171,46 @@ Rectangle {
             onClicked: root.request("dotfiles.resolve", { target: modelData.id, choice: "theirs" }) }
           Button { id: aiButton; text: modelData.hasProposal ? "Apply AI merge" : "Ask AI"; bordered: true; foreground: root.violet; anchors.verticalCenter: parent.verticalCenter
             onClicked: root.request(modelData.hasProposal ? "dotfiles.accept" : "dotfiles.resolve", { target: modelData.id, choice: "ai" }) }
+        }
+      }
+    }
+
+    PlainText {
+      visible: tab.storeConflicts.length > 0
+      text: "Shared store conflicts"
+      color: root.fg
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+      font.bold: true
+    }
+
+    Repeater {
+      model: tab.storeConflicts
+      delegate: Rectangle {
+        width: col.width
+        height: Style.space(52)
+        radius: Style.space(8)
+        color: root.bgBase
+        border.width: 1
+        border.color: root.amber
+
+        Row {
+          anchors.fill: parent
+          anchors.margins: Style.space(8)
+          spacing: Style.space(6)
+          PlainText {
+            width: parent.width - keepLocal.width - keepRemote.width - Style.space(18)
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideRight
+            text: modelData
+            color: root.fg
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
+          Button { id: keepLocal; text: "Keep mine"; bordered: true; anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.request("store.resolve", { target: modelData, choice: "local" }) }
+          Button { id: keepRemote; text: "Keep theirs"; bordered: true; anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.request("store.resolve", { target: modelData, choice: "remote" }) }
         }
       }
     }

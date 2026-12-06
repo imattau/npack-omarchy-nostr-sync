@@ -114,7 +114,7 @@ omarchy-nostr-sync identity delete <pubkey>
 omarchy-nostr-sync identity reveal <pubkey>
 omarchy-nostr-sync store set notes:todo '{"text":"ship it"}'
 omarchy-nostr-sync store get notes:todo
-omarchy-nostr-sync store list
+omarchy-nostr-sync store list | conflicts | resolve <ns/key> local|remote
 omarchy-nostr-sync look push | apply
 omarchy-nostr-sync apply-bar
 omarchy-nostr-sync blob put <file> | get <sha256> <out> [key iv tag] | list

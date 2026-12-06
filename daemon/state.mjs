@@ -232,6 +232,8 @@ export function migrateConfig(input) {
   if (!config.session.devices || typeof config.session.devices !== "object") config.session.devices = {};
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
+  config.storeConflicts = config.storeConflicts && typeof config.storeConflicts === "object" ? config.storeConflicts : {};
+  config.clock = Number.isFinite(config.clock) ? config.clock : 0;
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])
     .filter((identity) => identity && typeof identity.nsec === "string" && /^[0-9a-f]{64}$/.test(identity.nsec))

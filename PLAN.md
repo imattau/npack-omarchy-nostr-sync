@@ -130,7 +130,7 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
 - Per-device wrapped group key (NIP-44 to device pubkey); single-device revoke.
 - NIP-42 relay auth.
 - Short pairing code approved on the host instead of pasting an nsec.
-- Hybrid logical clocks instead of device-clock LWW; conflicts shown in panel.
+- [x] Hybrid logical clocks (`hlc.mjs`) for store writes: a write after seeing a remote one always orders after it, and a peer >24 h ahead is ignored. Writes carry the version they replaced, so concurrent edits are detected, both values kept (`store conflicts|resolve`), newer wins meanwhile; shown in the Parity & Conflicts tab. Old clients (no parent) fall back to plain LWW. Limit: a machine with a wrong clock can still win a *concurrent* edit; the conflict is recorded so nothing is lost.
 
 Do this before relying on the plugin off-LAN.
 
