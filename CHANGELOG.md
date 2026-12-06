@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+
+- Fix: the periodic session push skipped an unchanged session even when the plugin had been updated, so an updated desktop never published its new version and diagnostics. The plugin version now counts as a change.
+
 ## 0.9.1
 
 - Each session now carries its plugin version and a small capture diagnostic (did hyprctl answer, how many windows and processes were visible, which programs sit under each window). `session list` shows them, so an empty capture on another desktop can be explained without running anything there.
