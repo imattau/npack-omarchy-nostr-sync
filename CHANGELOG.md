@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.2
+
+- Fix: a config created before Synced Folders existed loaded without a `sync.folders` value, so adding a folder failed with "Folder sync is turned off." Migration now defaults `folders` to on, like the other sharing options.
+- The Dashboard's "What Syncs" card has a Synced Folders switch, and the Synced Folders tab shows a banner with a Turn on button while folder sync is off.
+
 ## 0.10.1
 
 - Fix: the 0.10.0 npack payload shipped `SyncPopup.qml` without the tab and subview QML files it loads (`InviteView.qml`, `Nip65View.qml`, `SessionsTab.qml`, `ParityTab.qml`, and the rest), so the panel failed to load with "X is not a type". The packager now copies every root `*.qml` component instead of a hand-maintained list, and the release archive is checked to contain all 17.

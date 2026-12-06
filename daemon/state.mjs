@@ -201,7 +201,7 @@ export function migrateConfig(input) {
   config.sync = {
     identities: true, look: true, customThemes: true, customPlugins: false,
     agents: true, aiConfigs: true, mcpConfigs: true, dotfiles: false, drop: true,
-    store: true, blossom: true, session: true, inventory: true,
+    store: true, blossom: true, session: true, inventory: true, folders: true,
     applyLook: true, applyAgents: true, applyAiConfigs: true, applyDotfiles: false,
     autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),

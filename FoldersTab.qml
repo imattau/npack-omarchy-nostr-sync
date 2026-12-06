@@ -141,6 +141,41 @@ Rectangle {
 
     Rectangle {
       width: parent.width
+      height: offRow.implicitHeight + Style.space(16)
+      radius: Style.space(8)
+      color: tab.amberSoft
+      border.width: 1
+      border.color: root.amber
+      visible: root.sync.folders !== true
+
+      Row {
+        id: offRow
+        width: parent.width - Style.space(20)
+        anchors.centerIn: parent
+        spacing: Style.space(10)
+
+        PlainText {
+          width: parent.width - Style.space(110)
+          wrapMode: Text.WordWrap
+          text: "Folder sync is turned off on this desktop. Turn it on to add folders here."
+          color: root.fg
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Button {
+          text: "Turn on"
+          bordered: true
+          foreground: root.cyan
+          anchors.verticalCenter: parent.verticalCenter
+          onClicked: root.request("sync.set", { key: "folders", value: true })
+        }
+      }
+    }
+
+    Rectangle {
+      width: parent.width
       height: addCol.implicitHeight + Style.space(20)
       radius: Style.space(8)
       color: root.bgBase

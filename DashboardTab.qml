@@ -540,6 +540,7 @@ Row {
         Repeater {
           model: [
             { key: "look",    icon: "󰏘", label: "Theme & Wallpaper", enabled: root.sync.look === true },
+            { key: "folders", icon: "󰉋", label: "Synced Folders",    enabled: root.sync.folders === true },
             { key: "agents",  icon: "󰚩", label: "Agent Identities",  enabled: root.sync.agents === true },
             { key: "blossom", icon: "󰆼", label: "Blossom Media",     enabled: root.sync.blossom === true }
           ]
