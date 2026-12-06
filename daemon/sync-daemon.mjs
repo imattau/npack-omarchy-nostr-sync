@@ -11,8 +11,20 @@ import { unlink, chmod, stat, rename, appendFile, mkdir, readFile, writeFile } f
 import { dirname, basename } from "node:path";
 import { networkInterfaces, hostname } from "node:os";
 
-import { loadConfig, writeJson, paths as dataPaths, socketPath, normalizeDeviceName, findIdentity, publicIdentity } from "./state.mjs";
-import { decodeNsec, encodeNsec, encodeNpub, getPublicKey, finalizeEvent } from "./nostr.mjs";
+import {
+  loadConfig,
+  writeJson,
+  paths as dataPaths,
+  socketPath,
+  normalizeDeviceName,
+  findIdentity,
+  publicIdentity,
+  normalizeRelayUrl,
+  sanitizeNip65Relays,
+  nip65TagsFromRelays,
+  parseNip65Event,
+} from "./state.mjs";
+import { decodeNsec, encodeNsec, encodeNpub, getPublicKey, finalizeEvent, verifyEvent } from "./nostr.mjs";
 import { Relay } from "./relay.mjs";
 import {
   BlossomStore,
@@ -96,6 +108,57 @@ async function publishEventToRelay(url, signedEvent, timeoutMs = 4000) {
     });
   } catch (error) {
     return { url, ok: false, error: error.message };
+  } finally {
+    try {
+      if (conn) conn.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+const DEFAULT_NIP65_DISCOVERY_RELAYS = [
+  "wss://purplepag.es",
+  "wss://relay.damus.io",
+  "wss://nos.lol",
+];
+
+async function fetchNip65FromRelay(url, pubkey, timeoutMs = 4000) {
+  let conn = null;
+  const subId = "nip65_" + Math.random().toString(36).slice(2, 10);
+  try {
+    conn = await connectWebSocket(url, { timeoutMs });
+    return await new Promise((resolve) => {
+      let best = null;
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(best);
+      };
+      const timer = setTimeout(done, Math.min(timeoutMs, 3500));
+      conn.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (!Array.isArray(msg)) return;
+          if (msg[0] === "EVENT" && msg[1] === subId && msg[2] && typeof msg[2] === "object") {
+            const ev = msg[2];
+            if (ev.kind === 10002 && ev.pubkey === pubkey && verifyEvent(ev)) {
+              if (!best || (ev.created_at || 0) > (best.created_at || 0)) best = ev;
+            }
+          } else if (msg[0] === "EOSE" && msg[1] === subId) {
+            done();
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      });
+      conn.on("error", () => done());
+      conn.send(JSON.stringify(["REQ", subId, { kinds: [10002], authors: [pubkey], limit: 1 }]));
+    });
+  } catch {
+    return null;
   } finally {
     try {
       if (conn) conn.close();
@@ -212,6 +275,7 @@ function statusSnapshot() {
     promptAndEditor: config.dotfiles?.promptAndEditor !== false,
     lastAppliedAt: config.dotfiles?.lastAppliedAt || 0,
   };
+  snapshot.nip65 = config.nip65 || {};
   snapshot.recentActivity = recentActivity.slice(0, 8);
   return snapshot;
 }
@@ -742,17 +806,36 @@ async function handleCommand(command) {
         }, identity.nsec);
 
         const requestedRelays = Array.isArray(command.relays) ? command.relays : ["lan"];
-        const results = [];
+        const relaySet = new Set();
         for (const entry of requestedRelays) {
-          const target = String(entry || "").trim();
-          if (!target) continue;
+          const t = String(entry || "").trim();
+          if (t) relaySet.add(t);
+        }
+        if (command.useNip65 !== false) {
+          const nip65Entry = config.nip65 && config.nip65[identity.pubkey];
+          const nip65Relays = Array.isArray(nip65Entry?.relays) ? nip65Entry.relays : [];
+          for (const r of nip65Relays) {
+            if (r && r.write !== false && r.url) relaySet.add(r.url);
+          }
+        }
+
+        const results = [];
+        const seenTargets = new Set();
+        for (const target of relaySet) {
           if (target === "lan") {
             const lanUrl = relayHandle
               ? `ws://127.0.0.1:${config.relay.port}`
               : (engine.relayUrl() || "");
-            if (lanUrl) results.push(await publishEventToRelay(lanUrl, signedEvent));
-          } else if (target.startsWith("ws://") || target.startsWith("wss://")) {
-            results.push(await publishEventToRelay(target, signedEvent));
+            if (lanUrl && !seenTargets.has(lanUrl)) {
+              seenTargets.add(lanUrl);
+              results.push(await publishEventToRelay(lanUrl, signedEvent));
+            }
+          } else {
+            const norm = normalizeRelayUrl(target);
+            if (norm && !seenTargets.has(norm)) {
+              seenTargets.add(norm);
+              results.push(await publishEventToRelay(norm, signedEvent));
+            }
           }
         }
 
@@ -769,6 +852,94 @@ async function handleCommand(command) {
             relays: results,
           },
         };
+      }
+      case "nip65.set": {
+        const targetPubkey = String(command.pubkey || config.defaultIdentity || "").trim();
+        const identity = findIdentity(config, targetPubkey);
+        if (!identity) return { id, ok: false, error: "Signer not found in vault." };
+
+        const relays = sanitizeNip65Relays(command.relays);
+        const tags = nip65TagsFromRelays(relays);
+        const signedEvent = finalizeEvent({
+          kind: 10002,
+          created_at: Math.floor(Date.now() / 1000),
+          tags,
+          content: "",
+        }, identity.nsec);
+
+        config.nip65 = config.nip65 || {};
+        config.nip65[identity.pubkey] = {
+          relays,
+          updatedAt: Date.now(),
+          eventId: signedEvent.id,
+        };
+        await writeJson(paths.config, config);
+
+        const publishResults = [];
+        if (command.publish !== false) {
+          const targets = new Set();
+          const lanUrl = relayHandle
+            ? `ws://127.0.0.1:${config.relay.port}`
+            : (engine.relayUrl() || "");
+          if (lanUrl) targets.add(lanUrl);
+          for (const r of relays) {
+            if (r.write !== false) targets.add(r.url);
+          }
+          for (const url of targets) {
+            publishResults.push(await publishEventToRelay(url, signedEvent));
+          }
+        }
+
+        recordActivity("nip65", `NIP-65 updated · ${identity.label || "Signer"}`, `${relays.length} relays`);
+        broadcastStatus();
+        return { id, ok: true, data: { pubkey: identity.pubkey, relays, eventId: signedEvent.id, publishResults } };
+      }
+      case "nip65.fetch": {
+        const targetPubkey = String(command.pubkey || config.defaultIdentity || "").trim();
+        const identity = findIdentity(config, targetPubkey);
+        if (!identity) return { id, ok: false, error: "Signer not found in vault." };
+
+        const queryRelays = new Set();
+        const lanUrl = relayHandle
+          ? `ws://127.0.0.1:${config.relay.port}`
+          : (engine.relayUrl() || "");
+        if (lanUrl) queryRelays.add(lanUrl);
+        if (Array.isArray(command.relays)) {
+          for (const r of command.relays) {
+            const norm = normalizeRelayUrl(r);
+            if (norm) queryRelays.add(norm);
+          }
+        }
+        const existing = config.nip65?.[identity.pubkey]?.relays || [];
+        for (const r of existing) {
+          if (r.read !== false && r.url) queryRelays.add(r.url);
+        }
+        for (const fallback of DEFAULT_NIP65_DISCOVERY_RELAYS) {
+          queryRelays.add(fallback);
+        }
+
+        const fetched = await Promise.all(
+          Array.from(queryRelays).slice(0, 8).map((url) => fetchNip65FromRelay(url, identity.pubkey))
+        );
+        let newest = null;
+        for (const ev of fetched) {
+          if (ev && (!newest || (ev.created_at || 0) > (newest.created_at || 0))) newest = ev;
+        }
+        if (!newest) {
+          return { id, ok: false, error: "No NIP-65 (kind:10002) relay list found on queried relays." };
+        }
+
+        const relays = parseNip65Event(newest);
+        config.nip65 = config.nip65 || {};
+        config.nip65[identity.pubkey] = {
+          relays,
+          updatedAt: (newest.created_at || 0) * 1000 || Date.now(),
+          eventId: newest.id,
+        };
+        await writeJson(paths.config, config);
+        recordActivity("nip65", `NIP-65 fetched · ${identity.label || "Signer"}`, `${relays.length} relays`);
+        broadcastStatus();
+        return { id, ok: true, data: { pubkey: identity.pubkey, relays, eventId: newest.id } };
       }
       case "shutdown":
         setTimeout(shutdown, 10);

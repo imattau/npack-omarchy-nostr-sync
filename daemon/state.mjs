@@ -151,6 +151,7 @@ export function defaultConfig() {
     aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
     drop: { history: [] },
     handoff: { history: [] },
+    nip65: {},
     store: {},
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -204,6 +205,7 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.drop.history)) config.drop.history = [];
   config.handoff = { history: [], ...(config.handoff || {}) };
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
+  config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
 
   config.identities = (Array.isArray(config.identities) ? config.identities : [])
@@ -259,4 +261,77 @@ export function defaultIdentity(config) {
 
 export function storePathExists(path) {
   return existsSync(path);
+}
+
+export function normalizeRelayUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return "";
+    parsed.hash = "";
+    let formatted = parsed.toString();
+    if (formatted.endsWith("/") && parsed.pathname === "/") formatted = formatted.slice(0, -1);
+    return formatted;
+  } catch {
+    return "";
+  }
+}
+
+export function sanitizeNip65Relays(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Map();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const url = normalizeRelayUrl(item.url);
+    if (!url) continue;
+    const read = item.read !== false;
+    const write = item.write !== false;
+    if (!read && !write) continue;
+    const prev = seen.get(url);
+    seen.set(url, {
+      url,
+      read: prev ? (prev.read || read) : read,
+      write: prev ? (prev.write || write) : write,
+    });
+    if (seen.size >= 32) break;
+  }
+  return Array.from(seen.values());
+}
+
+export function sanitizeNip65Map(input) {
+  if (!input || typeof input !== "object") return {};
+  const out = {};
+  for (const [pubkey, entry] of Object.entries(input)) {
+    if (!/^[0-9a-f]{64}$/.test(pubkey) || !entry || typeof entry !== "object") continue;
+    out[pubkey] = {
+      relays: sanitizeNip65Relays(entry.relays),
+      updatedAt: Number(entry.updatedAt) || 0,
+      eventId: typeof entry.eventId === "string" ? entry.eventId : "",
+    };
+  }
+  return out;
+}
+
+export function nip65TagsFromRelays(relays) {
+  return sanitizeNip65Relays(relays).map((entry) => {
+    if (entry.read && entry.write) return ["r", entry.url];
+    if (entry.write) return ["r", entry.url, "write"];
+    return ["r", entry.url, "read"];
+  });
+}
+
+export function parseNip65Event(event) {
+  if (!event || event.kind !== 10002 || !Array.isArray(event.tags)) return [];
+  const list = [];
+  for (const tag of event.tags) {
+    if (!Array.isArray(tag) || tag[0] !== "r" || !tag[1]) continue;
+    const url = normalizeRelayUrl(tag[1]);
+    if (!url) continue;
+    const marker = String(tag[2] || "").trim().toLowerCase();
+    if (marker === "write") list.push({ url, read: false, write: true });
+    else if (marker === "read") list.push({ url, read: true, write: false });
+    else if (!marker) list.push({ url, read: true, write: true });
+  }
+  return sanitizeNip65Relays(list);
 }

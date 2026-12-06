@@ -35,6 +35,7 @@ Item {
   readonly property int peersOnline: status && status.peers ? Number(status.peers.online) || 0 : 0
   readonly property int relayClients: Number(relay.clients) || 0
   readonly property var space: status && status.space ? status.space : ({})
+  readonly property var nip65Map: status && status.nip65 ? status.nip65 : ({})
   readonly property var recentActivity: status && status.recentActivity ? status.recentActivity : []
   readonly property var storeEntries: status && status.store ? status.store : ({})
 
@@ -82,8 +83,18 @@ Item {
   property string attachmentPathDraft: ""
   property bool showAttachmentInput: false
   property bool publishToLan: true
+  property bool useNip65Relays: true
   property string customRelayDraft: ""
   property var extraRelays: []
+
+  // NIP-65 subview state
+  property string nip65TargetPubkey: ""
+  property string nip65TargetLabel: ""
+  property string nip65TargetNpub: ""
+  property var nip65DraftRelays: []
+  property string nip65UrlDraft: ""
+  property bool nip65ReadDraft: true
+  property bool nip65WriteDraft: true
 
   // Subview form state
   property string generateLabel: ""
@@ -149,7 +160,9 @@ Item {
         ? "Join a Sync Group"
         : root.view === "rename"
           ? "Rename Signer"
-          : ""
+          : root.view === "nip65"
+            ? "NIP-65 Relay List"
+            : ""
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -189,6 +202,95 @@ Item {
     root.renameTarget = String(identity.pubkey || "")
     root.renameLabel = String(identity.label || "")
     root.openView("rename")
+  }
+
+  function signerNip65Relays(pubkey) {
+    if (!pubkey || !root.nip65Map || !root.nip65Map[pubkey]) return []
+    var list = root.nip65Map[pubkey].relays
+    return Array.isArray(list) ? list : []
+  }
+
+  function signerWriteRelays(pubkey) {
+    var list = root.signerNip65Relays(pubkey)
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].write !== false && list[i].url) out.push(list[i].url)
+    }
+    return out
+  }
+
+  function openNip65(identity) {
+    if (!identity || !identity.pubkey) return
+    root.nip65TargetPubkey = String(identity.pubkey)
+    root.nip65TargetLabel = String(identity.label || "Signer")
+    root.nip65TargetNpub = String(identity.npub || "")
+    root.nip65DraftRelays = root.signerNip65Relays(identity.pubkey).map(function(r) {
+      return { url: r.url, read: r.read !== false, write: r.write !== false }
+    })
+    root.nip65UrlDraft = ""
+    root.nip65ReadDraft = true
+    root.nip65WriteDraft = true
+    root.openView("nip65")
+  }
+
+  function addNip65Relay() {
+    var u = root.nip65UrlDraft.trim()
+    if (!u || (u.indexOf("ws://") !== 0 && u.indexOf("wss://") !== 0)) {
+      root.localError = "Relay URL must start with ws:// or wss://"
+      return
+    }
+    root.localError = ""
+    var next = root.nip65DraftRelays.slice()
+    for (var i = 0; i < next.length; i++) {
+      if (next[i].url === u) {
+        next[i] = { url: u, read: root.nip65ReadDraft, write: root.nip65WriteDraft }
+        root.nip65DraftRelays = next
+        root.nip65UrlDraft = ""
+        return
+      }
+    }
+    next.push({ url: u, read: root.nip65ReadDraft, write: root.nip65WriteDraft })
+    root.nip65DraftRelays = next
+    root.nip65UrlDraft = ""
+  }
+
+  function toggleNip65Flag(index, field) {
+    var next = root.nip65DraftRelays.slice()
+    if (!next[index]) return
+    var item = { url: next[index].url, read: next[index].read, write: next[index].write }
+    item[field] = !item[field]
+    if (!item.read && !item.write) item[field] = true
+    next[index] = item
+    root.nip65DraftRelays = next
+  }
+
+  function removeNip65Relay(index) {
+    var next = []
+    for (var i = 0; i < root.nip65DraftRelays.length; i++) {
+      if (i !== index) next.push(root.nip65DraftRelays[i])
+    }
+    root.nip65DraftRelays = next
+  }
+
+  function saveNip65() {
+    if (!root.nip65TargetPubkey) return
+    root.request("nip65.set", {
+      pubkey: root.nip65TargetPubkey,
+      relays: root.nip65DraftRelays,
+      publish: true
+    })
+    root.view = "main"
+  }
+
+  onNip65MapChanged: {
+    if (root.view === "nip65" && root.nip65TargetPubkey) {
+      var updated = root.signerNip65Relays(root.nip65TargetPubkey)
+      if (updated.length > 0 && root.nip65DraftRelays.length === 0) {
+        root.nip65DraftRelays = updated.map(function(r) {
+          return { url: r.url, read: r.read !== false, write: r.write !== false }
+        })
+      }
+    }
   }
 
   function back() {
@@ -295,7 +397,8 @@ Item {
       content: text,
       tags: root.noteTags,
       attachments: root.attachments,
-      relays: targetRelays
+      relays: targetRelays,
+      useNip65: root.useNip65Relays
     })
   }
 
@@ -343,7 +446,12 @@ Item {
     if (!root.publishInfo || !root.publishInfo.eventId) return
     root.noteDraft = ""
     root.attachments = []
-    root.publishNotice = "Published (" + String(root.publishInfo.eventId).slice(0, 10) + "...)"
+    var relays = Array.isArray(root.publishInfo.relays) ? root.publishInfo.relays : []
+    var okCount = 0
+    for (var i = 0; i < relays.length; i++) if (relays[i] && relays[i].ok) okCount++
+    root.publishNotice = relays.length > 0
+      ? ("Published (" + okCount + "/" + relays.length + " relays)")
+      : ("Published (" + String(root.publishInfo.eventId).slice(0, 10) + "...)")
     publishNoticeTimer.restart()
   }
 
@@ -1359,6 +1467,47 @@ Item {
                             onClicked: root.publishToLan = !root.publishToLan
                           }
                         }
+
+                        // NIP-65 External Write Relays Toggle Pill
+                        Rectangle {
+                          id: nip65Pill
+                          readonly property int nip65WriteCount: root.activeSigner
+                            ? root.signerWriteRelays(root.activeSigner.pubkey).length
+                            : 0
+                          height: Style.space(24)
+                          width: nip65PillTxt.implicitWidth + Style.space(16)
+                          radius: Style.space(12)
+                          color: (root.useNip65Relays && nip65Pill.nip65WriteCount > 0)
+                            ? Commons.Util.alpha(root.cyan, 0.14)
+                            : root.bgBase
+                          border.width: 1
+                          border.color: (root.useNip65Relays && nip65Pill.nip65WriteCount > 0)
+                            ? root.cyan
+                            : root.borderSubtle
+
+                          PlainText {
+                            id: nip65PillTxt
+                            anchors.centerIn: parent
+                            text: nip65Pill.nip65WriteCount > 0
+                              ? ((root.useNip65Relays ? "● " : "○ ") + "NIP-65 (" + nip65Pill.nip65WriteCount + ")")
+                              : "+ NIP-65 Relays"
+                            color: (root.useNip65Relays && nip65Pill.nip65WriteCount > 0) ? root.cyan : root.muted
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 1
+                          }
+
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                              if (nip65Pill.nip65WriteCount === 0 && root.activeSigner) {
+                                root.openNip65(root.activeSigner)
+                              } else {
+                                root.useNip65Relays = !root.useNip65Relays
+                              }
+                            }
+                          }
+                        }
                       }
 
                       // Primary Gradient Publish Note Button
@@ -1880,7 +2029,7 @@ Item {
                           }
 
                           PlainText {
-                            text: String(modelData.npub || "")
+                            text: String(modelData.npub || "") + " · NIP-65: " + root.signerNip65Relays(modelData.pubkey).length + " relays"
                             color: root.muted
                             font.family: Style.font.monospace || Style.font.family
                             font.pixelSize: Style.font.caption - 1
@@ -1900,6 +2049,11 @@ Item {
                               root.composerPubkey = modelData.pubkey
                               root.activeTab = "dashboard"
                             }
+                          }
+                          Button {
+                            text: "Relays"
+                            bordered: true
+                            onClicked: root.openNip65(modelData)
                           }
                           Button {
                             visible: modelData.isDefault !== true
@@ -2262,6 +2416,200 @@ Item {
                     onAccepted: root.submitRename()
                   }
                   Button { text: "Save Label"; bordered: true; onClicked: root.submitRename() }
+                }
+              }
+
+              // ======================================= SUBVIEW: NIP-65 RELAYS
+              Rectangle {
+                visible: root.view === "nip65"
+                width: parent.width
+                height: nip65Col.implicitHeight + Style.space(28)
+                radius: Style.space(12)
+                color: root.bgCard
+                border.width: 1
+                border.color: root.borderSubtle
+
+                Column {
+                  id: nip65Col
+                  anchors.fill: parent
+                  anchors.margins: Style.space(14)
+                  spacing: Style.space(10)
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    Column {
+                      width: Math.max(Style.space(180), parent.width - Style.space(170))
+                      spacing: Style.space(2)
+                      PlainText {
+                        text: root.nip65TargetLabel
+                        color: root.fg
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+                      PlainText {
+                        text: root.shortNpub(root.nip65TargetNpub)
+                        color: root.muted
+                        font.family: Style.font.monospace || Style.font.family
+                        font.pixelSize: Style.font.caption - 1
+                      }
+                    }
+
+                    Button {
+                      text: "Fetch kind:10002"
+                      bordered: true
+                      onClicked: root.request("nip65.fetch", { pubkey: root.nip65TargetPubkey })
+                    }
+                  }
+
+                  PlainText {
+                    visible: root.nip65DraftRelays.length === 0
+                    text: "No external NIP-65 relays configured for this signer yet."
+                    color: root.faint
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  Repeater {
+                    model: root.nip65DraftRelays
+
+                    delegate: Rectangle {
+                      width: parent.width
+                      height: Style.space(38)
+                      radius: Style.space(8)
+                      color: root.bgBase
+                      border.width: 1
+                      border.color: root.borderSubtle
+
+                      Row {
+                        anchors.fill: parent
+                        anchors.margins: Style.space(8)
+                        spacing: Style.space(8)
+
+                        PlainText {
+                          width: Math.max(Style.space(140), parent.width - Style.space(165))
+                          text: modelData.url
+                          color: root.fg
+                          font.family: Style.font.monospace || Style.font.family
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Rectangle {
+                          height: Style.space(22)
+                          width: Style.space(48)
+                          radius: Style.space(6)
+                          color: modelData.read ? Commons.Util.alpha(root.emerald, 0.16) : root.bgCard
+                          border.width: 1
+                          border.color: modelData.read ? root.emerald : root.borderSubtle
+                          anchors.verticalCenter: parent.verticalCenter
+                          PlainText {
+                            anchors.centerIn: parent
+                            text: "Read"
+                            color: modelData.read ? root.emerald : root.faint
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 2
+                          }
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleNip65Flag(index, "read")
+                          }
+                        }
+
+                        Rectangle {
+                          height: Style.space(22)
+                          width: Style.space(50)
+                          radius: Style.space(6)
+                          color: modelData.write ? Commons.Util.alpha(root.cyan, 0.16) : root.bgCard
+                          border.width: 1
+                          border.color: modelData.write ? root.cyan : root.borderSubtle
+                          anchors.verticalCenter: parent.verticalCenter
+                          PlainText {
+                            anchors.centerIn: parent
+                            text: "Write"
+                            color: modelData.write ? root.cyan : root.faint
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption - 2
+                          }
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleNip65Flag(index, "write")
+                          }
+                        }
+
+                        PlainText {
+                          text: "✕"
+                          color: root.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          anchors.verticalCenter: parent.verticalCenter
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.removeNip65Relay(index)
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    TextField {
+                      width: Math.max(Style.space(180), parent.width - Style.space(220))
+                      placeholderText: "wss://relay.damus.io"
+                      text: root.nip65UrlDraft
+                      onTextChanged: root.nip65UrlDraft = text
+                      onAccepted: root.addNip65Relay()
+                    }
+                    Button {
+                      text: root.nip65ReadDraft ? "R: On" : "R: Off"
+                      bordered: true
+                      onClicked: root.nip65ReadDraft = !root.nip65ReadDraft
+                    }
+                    Button {
+                      text: root.nip65WriteDraft ? "W: On" : "W: Off"
+                      bordered: true
+                      onClicked: root.nip65WriteDraft = !root.nip65WriteDraft
+                    }
+                    Button { text: "+ Add"; bordered: true; onClicked: root.addNip65Relay() }
+                  }
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    Rectangle {
+                      width: Style.space(200)
+                      height: Style.space(34)
+                      radius: Style.space(8)
+                      gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: root.violet }
+                        GradientStop { position: 1.0; color: root.cyan }
+                      }
+                      PlainText {
+                        anchors.centerIn: parent
+                        text: "Save & Publish NIP-65"
+                        color: "#FFFFFF"
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.saveNip65()
+                      }
+                    }
+                  }
                 }
               }
             }
