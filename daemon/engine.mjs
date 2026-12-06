@@ -8,7 +8,7 @@
 // spaces of two different sync groups never mix.
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -77,6 +77,10 @@ import {
   sanitizeDropFilename,
   INLINE_TEXT_MAX,
 } from "./drop.mjs";
+
+const PLUGIN_VERSION = (() => {
+  try { return JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8")).version || "unknown"; } catch { return "unknown"; }
+})();
 
 const EVENT_KIND = 30078;
 const TAG_PREFIX = "omarchy-sync:1";
@@ -2283,7 +2287,7 @@ export class SyncEngine {
         }
       }
     }
-    const payload = { ...captured, device, deviceId: this.selfId(), note: String(note || "").slice(0, 240) };
+    const payload = { ...captured, device, deviceId: this.selfId(), plugin: PLUGIN_VERSION, note: String(note || "").slice(0, 240) };
     const docId = `session:${this.docSuffix()}`;
     this.sessionDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
     this.config.session.devices[this.selfId()] = payload;
@@ -2409,6 +2413,8 @@ export class SyncEngine {
         note: s.note || "",
         windows: s.windows.length,
         repos: (s.repos || []).length,
+        plugin: s.plugin || "unknown (older than 0.9.1)",
+        diag: s.diag || null,
       }))
       .sort((a, b) => b.capturedAt - a.capturedAt);
   }

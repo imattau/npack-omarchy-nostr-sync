@@ -159,6 +159,8 @@ export async function captureSession({
   try { activeWorkspace = String(JSON.parse(workspaceRes.stdout || "{}").name || ""); } catch { /* ignore */ }
 
   const table = await readProcTable(procRoot);
+  // What this capture could and could not see, so an empty session can be explained from the other desktop.
+  const diag = { hyprctl: clientsRes.ok, clients: clients.length, procs: table.size, windows: [] };
   const claudeUsed = new Set();
   const windows = [];
   const cwds = new Set();
@@ -186,6 +188,7 @@ export async function captureSession({
       cwds.add(proc.cwd);
       if (procs.length >= MAX_PROCS_PER_WINDOW) break;
     }
+    diag.windows.push({ class: String(client.class || "").slice(0, 40), pid: Number(client.pid) || 0, known: table.has(Number(client.pid)), descendants: descendants(table, Number(client.pid)).map((p) => p.comm).slice(0, 8) });
     // A shell sitting in the same directory as a program adds nothing.
     const programCwds = new Set(procs.filter((p) => p.program !== "shell").map((p) => p.cwd));
     windows.push({
@@ -216,6 +219,7 @@ export async function captureSession({
     activeWorkspace,
     windows,
     repos,
+    diag,
   };
 }
 
