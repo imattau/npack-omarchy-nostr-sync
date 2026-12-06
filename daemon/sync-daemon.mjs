@@ -274,6 +274,7 @@ function statusSnapshot() {
   }));
   snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
   snapshot.conflictAi = config.conflicts?.ai || "off";
+  snapshot.pairing = engine ? engine.pairInfo() : null;
   snapshot.mirrors = engine ? engine.mirrorStatus() : [];
   snapshot.storeConflicts = Object.keys(config.storeConflicts || {});
   {

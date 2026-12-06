@@ -646,7 +646,7 @@ Item {
                   { id: "compose",   icon: "󰏫", label: "Compose Note" },
                   { id: "vault",     icon: "󰌆", label: "Identity Vault (" + root.identities.length + ")" },
                   { id: "sessions",  icon: "󰍹", label: "Sessions" },
-                  { id: "parity",    icon: "󰏗", label: "Parity & Conflicts" },
+                  { id: "parity",    icon: "󰏗", label: "Parity, Pairing & Conflicts" },
                   { id: "mesh",      icon: "󰒍", label: "Mesh & Relays" },
                   { id: "store",     icon: "󰉋", label: "Shared Store" }
                 ]
