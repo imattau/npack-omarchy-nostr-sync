@@ -1,0 +1,177 @@
+import QtQuick
+import qs.Commons
+import qs.Ui
+
+// Machine parity (what other desktops have that this one lacks) and config
+// conflicts. Instantiated by SyncPopup.qml, which passes itself as `root`.
+Rectangle {
+  id: tab
+  property var root: null
+
+  readonly property var parity: root && root.status && root.status.parity ? root.status.parity : []
+  readonly property var conflicts: root && root.status && root.status.conflicts ? root.status.conflicts : []
+  readonly property string conflictAi: root && root.status && root.status.conflictAi ? root.status.conflictAi : "off"
+
+  width: parent ? parent.width : 0
+  height: col.implicitHeight + Style.space(28)
+  radius: Style.space(12)
+  color: root.bgCard
+  border.width: 1
+  border.color: root.borderSubtle
+
+  function missingText(item) {
+    var parts = []
+    if (item.packages > 0) parts.push(item.packages + (item.packages === 1 ? " package" : " packages"))
+    if (item.webapps > 0) parts.push(item.webapps + (item.webapps === 1 ? " web app" : " web apps"))
+    if (item.themes > 0) parts.push(item.themes + (item.themes === 1 ? " theme" : " themes"))
+    return parts.length ? "Missing here: " + parts.join(", ") : "Up to date with this desktop"
+  }
+
+  Column {
+    id: col
+    anchors.fill: parent
+    anchors.margins: Style.space(14)
+    spacing: Style.space(12)
+
+    PlainText {
+      text: "Machine parity"
+      color: root.fg
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+      font.bold: true
+    }
+
+    PlainText {
+      width: parent.width
+      wrapMode: Text.WordWrap
+      text: "What other desktops have installed that this one does not. Hardware-specific packages are left out. Nothing installs until you confirm in the terminal."
+      color: root.muted
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+    }
+
+    Button {
+      text: "Refresh my inventory"
+      bordered: true
+      foreground: root.cyan
+      onClicked: root.request("inventory.push")
+    }
+
+    PlainText {
+      visible: tab.parity.length === 0
+      text: "No other desktop has shared its inventory yet."
+      color: root.faint
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+    }
+
+    Repeater {
+      model: tab.parity
+      delegate: Rectangle {
+        width: col.width
+        height: Style.space(52)
+        radius: Style.space(8)
+        color: root.bgBase
+        border.width: 1
+        border.color: root.borderSubtle
+
+        Row {
+          anchors.fill: parent
+          anchors.margins: Style.space(8)
+          spacing: Style.space(8)
+          Column {
+            width: parent.width - installButton.width - Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+            PlainText {
+              width: parent.width
+              elide: Text.ElideRight
+              text: modelData.device
+              color: root.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+            PlainText {
+              width: parent.width
+              elide: Text.ElideRight
+              text: tab.missingText(modelData)
+              color: root.muted
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+          }
+          Button {
+            id: installButton
+            visible: modelData.packages + modelData.webapps + modelData.themes > 0
+            text: "Review & install"
+            bordered: true
+            foreground: root.emerald
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.request("inventory.install", { device: modelData.device, confirm: true })
+          }
+        }
+      }
+    }
+
+    PlainText {
+      text: "Config conflicts"
+      color: root.fg
+      font.family: Style.font.family
+      font.pixelSize: Style.font.subtitle
+      font.bold: true
+    }
+
+    PlainText {
+      width: parent.width
+      wrapMode: Text.WordWrap
+      text: tab.conflictAi === "off"
+        ? "Both desktops edited the same lines. Your file is kept until you choose. AI help is off (turn it on with: omarchy-nostr-sync dotfiles ai ask)."
+        : "AI help is " + tab.conflictAi + ". It sends the file to your default agent's provider."
+      color: root.muted
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+    }
+
+    PlainText {
+      visible: tab.conflicts.length === 0
+      text: "No conflicts."
+      color: root.faint
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+    }
+
+    Repeater {
+      model: tab.conflicts
+      delegate: Rectangle {
+        width: col.width
+        height: Style.space(52)
+        radius: Style.space(8)
+        color: root.bgBase
+        border.width: 1
+        border.color: root.amber
+
+        Row {
+          anchors.fill: parent
+          anchors.margins: Style.space(8)
+          spacing: Style.space(6)
+          PlainText {
+            width: parent.width - mineButton.width - theirsButton.width - aiButton.width - Style.space(24)
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideRight
+            text: modelData.id + (modelData.from ? " · from " + modelData.from : "")
+            color: root.fg
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
+          Button { id: mineButton; text: "Keep mine"; bordered: true; anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.request("dotfiles.resolve", { target: modelData.id, choice: "mine" }) }
+          Button { id: theirsButton; text: "Take theirs"; bordered: true; anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.request("dotfiles.resolve", { target: modelData.id, choice: "theirs" }) }
+          Button { id: aiButton; text: modelData.hasProposal ? "Apply AI merge" : "Ask AI"; bordered: true; foreground: root.violet; anchors.verticalCenter: parent.verticalCenter
+            onClicked: root.request(modelData.hasProposal ? "dotfiles.accept" : "dotfiles.resolve", { target: modelData.id, choice: "ai" }) }
+        }
+      }
+    }
+  }
+}

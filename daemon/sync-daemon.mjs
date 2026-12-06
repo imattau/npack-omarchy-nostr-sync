@@ -39,6 +39,7 @@ import {
 import { createWebSocketServer, connectWebSocket } from "./ws.mjs";
 import { Discovery } from "./discovery.mjs";
 import { LockWatcher, watchSleep } from "./autopush.mjs";
+import { diffInventory } from "./inventory.mjs";
 import { notifyWithActions, sendDesktopNotification } from "./notify.mjs";
 import { SyncEngine } from "./engine.mjs";
 import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
@@ -265,6 +266,21 @@ function statusSnapshot() {
     hasBlob: !!item.blob,
   }));
   snapshot.sessions = engine ? engine.listSessions() : [];
+  snapshot.inventories = Object.values(config.inventory?.devices || {}).map((i) => ({
+    device: i.device, local: i.device === config.deviceName, capturedAt: i.capturedAt,
+    packages: i.packages.native.length + i.packages.aur.length, webapps: i.webapps.length, themes: i.themes.length,
+  }));
+  snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
+  snapshot.conflictAi = config.conflicts?.ai || "off";
+  {
+    const mine = config.inventory?.devices?.[config.deviceName];
+    snapshot.parity = mine
+      ? Object.values(config.inventory.devices).filter((i) => i.device !== config.deviceName).map((i) => {
+          const d = diffInventory(mine, i, config.profile.exclude);
+          return { device: i.device, packages: d.packages.native.length + d.packages.aur.length, webapps: d.webapps.length, themes: d.themes.length };
+        })
+      : [];
+  }
   snapshot.sessionSettings = { autoPush: config.session?.autoPush === true, notify: config.notify?.sessions !== false };
   snapshot.handoffs = (config.handoff?.history || []).map((item) => ({
     id: item.id,
@@ -734,6 +750,46 @@ async function handleCommand(command) {
       case "session.push": {
         const result = await engine.pushSession(String(command.note || ""));
         return { id, ...result };
+      }
+      case "inventory.push": {
+        return { id, ...(await engine.pushInventory()) };
+      }
+      case "inventory.list": {
+        const list = Object.values(config.inventory.devices).map((i) => ({
+          device: i.device, local: i.device === config.deviceName, capturedAt: i.capturedAt,
+          packages: i.packages.native.length, aur: i.packages.aur.length, webapps: i.webapps.length, themes: i.themes.length,
+        }));
+        return { id, ok: true, data: { inventories: list } };
+      }
+      case "inventory.diff": {
+        return { id, ...(await engine.inventoryDiff(String(command.device || ""))) };
+      }
+      case "inventory.install": {
+        const only = Array.isArray(command.only) ? command.only.map(String) : [];
+        return { id, ...(await engine.installMissing(String(command.device || ""), { confirm: command.confirm === true, only })) };
+      }
+      case "profile.get": {
+        return { id, ok: true, data: { tags: config.profile.tags, exclude: config.profile.exclude } };
+      }
+      case "profile.set": {
+        const kind = String(command.kind || "");
+        const value = String(command.value || "").trim();
+        const add = command.add !== false;
+        const clean = (list) => (add ? [...new Set([...list, value])] : list.filter((x) => x !== value));
+        if (kind === "tag") {
+          if (!/^[a-z0-9_-]{1,24}$/i.test(value)) return { id, ok: false, error: "Tags are letters, digits, - and _." };
+          config.profile.tags = clean(config.profile.tags).map((t) => t.toLowerCase());
+        } else if (["packages", "webapps", "themes"].includes(kind)) {
+          if (!value || value.length > 100 || (kind === "packages" && !/^[a-zA-Z0-9@._+*?-]+$/.test(value))) return { id, ok: false, error: "Invalid exclusion." };
+          config.profile.exclude[kind] = clean(config.profile.exclude[kind]);
+        } else if (kind === "system") {
+          config.profile.exclude.includeSystem = command.add === true;
+        } else {
+          return { id, ok: false, error: "kind must be tag, packages, webapps, themes or system." };
+        }
+        saveConfig(config);
+        broadcastStatus();
+        return { id, ok: true, data: { tags: config.profile.tags, exclude: config.profile.exclude } };
       }
       case "dotfiles.conflicts": {
         const list = Object.entries(config.dotfiles.conflicts).map(([cid, c]) => ({ id: cid, from: c.from, at: c.at, proposal: c.proposal ? { agent: c.proposal.agent, at: c.proposal.at } : null }));
@@ -1262,6 +1318,11 @@ async function main() {
   engine.onSessionReceived = (session) => { offerSession(session).catch(() => {}); };
   await startControl();
   applySessionAutomation();
+  if (process.env.OMARCHY_SYNC_NO_WATCHERS !== "1") {
+    const pushInventory = () => engine.pushInventory().catch((error) => log(`inventory push failed: ${error.message}`));
+    setTimeout(pushInventory, 30000).unref?.();
+    setInterval(pushInventory, 6 * 60 * 60 * 1000).unref?.();
+  }
   // applyRelayMode starts or stops the engine according to the relay mode, so
   // mode "off" stays stopped.
   await applyRelayMode();

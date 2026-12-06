@@ -94,10 +94,17 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
 
 ## Phase 2: Machine parity
 
-- Manifests for `pacman -Qqe`, foreign packages, webapps, custom themes, fonts.
-- Panel shows "Missing here: N" with a reviewable list and an Install button.
-  Never installs automatically.
-- Machine profiles (laptop/desktop) with per-profile exclusions.
+- [x] Inventory (`inventory.mjs`): user-chosen packages (Omarchy's stock set via
+      `omarchy-pkg-defaults` subtracted), AUR, webapps, custom themes. Published as
+      `inventory:<device>`; `inventory push|list|diff|install`. Hardware/boot
+      packages (ucode, linux*, nvidia*, mesa*, tlp*, ...) excluded by default.
+      Everything reaching a command line is validated; install is argv-only, needs
+      `--yes` (or the panel button), and the terminal shows the plan and asks y/N.
+      Fonts are covered by the package list and look sync.
+- [x] Profiles: tags + per-machine exclusions (`profile tag|exclude|system`).
+- [x] Parity & Conflicts tab (counts per desktop, Review & install, conflict buttons).
+- [ ] Capture runs on this machine only against fake pacman in tests; live read-only
+      capture gave 48 packages / 9 webapps / 0 themes. Real installs were never run.
 - Git-backed config history: a local git repo of synced config (not secrets)
   replaces the 5-snapshot limit; gives unlimited undo, diffs, and the merge
   base for three-way merge after offline divergence. Optional ngit mirror only

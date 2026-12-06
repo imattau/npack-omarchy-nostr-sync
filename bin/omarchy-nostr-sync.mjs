@@ -96,6 +96,27 @@ function commandFromArgv(argv) {
     if (action === "history") return { cmd: "dotfiles.history", target: rest[0] || "" };
     if (action === "ai") return { cmd: "dotfiles.ai", mode: rest[0], agent: rest[1] };
   }
+  if (group === "inventory") {
+    if (action === "push") return { cmd: "inventory.push" };
+    if (action === "diff") return { cmd: "inventory.diff", device: rest[0] || "" };
+    if (action === "install") {
+      const flags = rest.filter((a) => a.startsWith("--"));
+      const device = rest.find((a) => !a.startsWith("--")) || "";
+      const only = flags.filter((f) => f.startsWith("--only=")).flatMap((f) => f.slice(7).split(","));
+      return { cmd: "inventory.install", device, confirm: flags.includes("--yes"), only };
+    }
+    return { cmd: "inventory.list" };
+  }
+  if (group === "profile") {
+    if (action === "tag" || action === "exclude") {
+      const verb = rest[0] === "remove" ? "remove" : "add";
+      const rem = rest.slice(1);
+      if (action === "tag") return { cmd: "profile.set", kind: "tag", value: rem[0] || "", add: verb === "add" };
+      return { cmd: "profile.set", kind: rem[0] || "", value: rem[1] || "", add: verb === "add" };
+    }
+    if (action === "system") return { cmd: "profile.set", kind: "system", add: rest[0] === "on" };
+    return { cmd: "profile.get" };
+  }
   if (group === "session") {
     if (action === "push") return { cmd: "session.push", note: rest.join(" ") };
     if (action === "auto") return { cmd: "session.auto", enabled: rest[0] ? rest[0] === "on" : undefined, notify: rest[1] === "notify" ? rest[2] === "on" : undefined };

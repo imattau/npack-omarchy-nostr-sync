@@ -129,6 +129,7 @@ export function defaultConfig() {
       store: true,
       blossom: true,
       session: true,
+      inventory: true,
       applyLook: true,
       applyAgents: true,
       applyAiConfigs: true,
@@ -154,6 +155,7 @@ export function defaultConfig() {
     drop: { history: [] },
     handoff: { history: [] },
     session: { devices: {}, autoPush: false, lastResumedAt: 0 },
+    inventory: { devices: {} },
     nip65: {},
     store: {},
     createdAt: Date.now(),
@@ -191,7 +193,7 @@ export function migrateConfig(input) {
   config.sync = {
     identities: true, look: true, customThemes: true, customPlugins: false,
     agents: true, aiConfigs: true, mcpConfigs: true, dotfiles: false, drop: true,
-    store: true, blossom: true, session: true,
+    store: true, blossom: true, session: true, inventory: true,
     applyLook: true, applyAgents: true, applyAiConfigs: true, applyDotfiles: false,
     autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),
@@ -207,7 +209,16 @@ export function migrateConfig(input) {
   config.conflicts = { ai: "off", agent: "default", ...(config.conflicts || {}) };
   if (!["off", "ask", "auto"].includes(config.conflicts.ai)) config.conflicts.ai = "off";
   config.conflicts.agent = ["default", "claude", "codex", "opencode"].includes(config.conflicts.agent) ? config.conflicts.agent : "default";
-  config.profile = { tags: [], ...(config.profile || {}) };
+  config.inventory = { devices: {}, ...(config.inventory || {}) };
+  if (!config.inventory.devices || typeof config.inventory.devices !== "object") config.inventory.devices = {};
+  config.profile = { tags: [], exclude: { packages: [], webapps: [], themes: [], includeSystem: false }, ...(config.profile || {}) };
+  const ex = config.profile.exclude && typeof config.profile.exclude === "object" ? config.profile.exclude : {};
+  config.profile.exclude = {
+    packages: (Array.isArray(ex.packages) ? ex.packages : []).map(String).filter((g) => /^[a-zA-Z0-9@._+*?-]{1,100}$/.test(g)).slice(0, 200),
+    webapps: (Array.isArray(ex.webapps) ? ex.webapps : []).map(String).slice(0, 100),
+    themes: (Array.isArray(ex.themes) ? ex.themes : []).map(String).slice(0, 100),
+    includeSystem: ex.includeSystem === true,
+  };
   if (!Array.isArray(config.profile.tags)) config.profile.tags = [];
   config.profile.tags = config.profile.tags.map((t) => String(t).toLowerCase().replace(/[^a-z0-9_-]/g, "")).filter(Boolean).slice(0, 12);
   config.look = { lastPublished: null, lastAppliedAt: 0, pendingBarLayout: null, ...(config.look || {}) };

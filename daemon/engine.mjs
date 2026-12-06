@@ -9,6 +9,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -62,6 +63,7 @@ import { sendDesktopNotification, notifyWithActions } from "./notify.mjs";
 import { ConfigHistory } from "./history.mjs";
 import { planDotfileApply } from "./dotmerge.mjs";
 import { aiResolve } from "./aiconflict.mjs";
+import { captureInventory, diffInventory, diffIsEmpty, installPlan, planScript, INVENTORY_VERSION } from "./inventory.mjs";
 import {
   captureClipboard,
   writeClipboard,
@@ -126,6 +128,7 @@ export class SyncEngine {
     this.dropDocsCache = new Map();
     this.handoffDocsCache = new Map();
     this.sessionDocsCache = new Map();
+    this.inventoryDocsCache = new Map();
     this.history = paths?.history ? new ConfigHistory(paths.history) : null;
     this.aiConfigApplying = false;
     this.dotfileApplying = false;
@@ -645,6 +648,16 @@ export class SyncEngine {
           }
         }
       }
+    } else if (docId.startsWith("inventory:")) {
+      if (this.config.sync.inventory && payload && typeof payload === "object" && payload.v === INVENTORY_VERSION
+          && typeof payload.device === "string" && payload.packages && Array.isArray(payload.packages.native)) {
+        const prev = this.config.inventory.devices[payload.device];
+        if (!prev || updatedAt >= (prev.capturedAt || 0)) {
+          this.inventoryDocsCache.set(docId, { payload, updatedAt });
+          this.config.inventory.devices[payload.device] = payload;
+          needsSave = true;
+        }
+      }
     } else if (docId.startsWith("session:")) {
       if (this.config.sync.session && payload && typeof payload === "object" && payload.v === SESSION_VERSION
           && typeof payload.device === "string" && Array.isArray(payload.windows)) {
@@ -847,6 +860,9 @@ export class SyncEngine {
     }
     if (this.config.sync.session) {
       for (const [docId, entry] of this.sessionDocsCache) docs.set(docId, entry);
+    }
+    if (this.config.sync.inventory) {
+      for (const [docId, entry] of this.inventoryDocsCache) docs.set(docId, entry);
     }
     return docs;
   }
@@ -1981,6 +1997,59 @@ export class SyncEngine {
     return { ok: true, published, session: payload };
   }
 
+  /** Capture what is installed here and publish it for the other desktops. */
+  async pushInventory(deps = {}) {
+    if (!this.config.sync.inventory) return { ok: false, error: "Inventory sync is turned off." };
+    const captured = await captureInventory({ home: homedir(), ...deps });
+    const device = this.config.deviceName;
+    const payload = { ...captured, device };
+    const docId = `inventory:${safePart(device)}`;
+    const prev = this.config.inventory.devices[device];
+    // Re-publishing an unchanged inventory only churns the relay.
+    const same = prev && JSON.stringify([prev.packages, prev.webapps, prev.themes]) === JSON.stringify([payload.packages, payload.webapps, payload.themes]);
+    if (same) return { ok: true, unchanged: true, inventory: prev };
+    this.inventoryDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
+    this.config.inventory.devices[device] = payload;
+    this.persist();
+    this.publishNow(docId, payload, captured.capturedAt);
+    this.changed();
+    return { ok: true, inventory: payload };
+  }
+
+  /** What another desktop has that this one lacks, after this desktop's profile exclusions. */
+  async inventoryDiff(device = "", deps = {}) {
+    const all = Object.values(this.config.inventory.devices);
+    const mine = this.config.inventory.devices[this.config.deviceName] || (await captureInventory({ home: homedir(), ...deps }));
+    const pool = device ? all.filter((i) => i.device === device) : all.filter((i) => i.device !== this.config.deviceName);
+    const source = pool.sort((a, b) => b.capturedAt - a.capturedAt)[0];
+    if (!source) return { ok: false, error: device ? `No inventory from "${device}".` : "No inventory from another desktop yet." };
+    const diff = diffInventory(mine, source, this.config.profile.exclude);
+    return { ok: true, from: source.device, capturedAt: source.capturedAt, defaultsKnown: source.defaultsKnown !== false, diff, empty: diffIsEmpty(diff) };
+  }
+
+  /**
+   * Plan the installs, and run them in a terminal only when `confirm` is true.
+   * `only` narrows to a subset of "packages" | "aur" | "webapps" | "themes".
+   */
+  async installMissing(device = "", { confirm = false, only = [], deps = {} } = {}) {
+    const res = await this.inventoryDiff(device, deps);
+    if (!res.ok) return res;
+    const diff = { packages: { native: [], aur: [] }, webapps: [], themes: [] };
+    const want = (k) => !only.length || only.includes(k);
+    if (want("packages")) diff.packages.native = res.diff.packages.native;
+    if (want("aur")) diff.packages.aur = res.diff.packages.aur;
+    if (want("webapps")) diff.webapps = res.diff.webapps;
+    if (want("themes")) diff.themes = res.diff.themes;
+    const plan = installPlan(diff);
+    if (!confirm || plan.commands.length === 0) return { ok: true, from: res.from, confirmed: false, plan };
+    if (process.env.OMARCHY_SYNC_NO_LAUNCH === "1") return { ok: true, from: res.from, confirmed: true, launched: false, plan };
+    const launch = deps.launch || ((script) => new Promise((resolve) => {
+      execFile("omarchy-launch-terminal", ["--", "bash", "-c", script], { timeout: 5000 }, (error) => resolve(!error));
+    }));
+    const launched = await launch(planScript(plan));
+    return { ok: launched, from: res.from, confirmed: true, launched, plan, error: launched ? undefined : "Could not open a terminal." };
+  }
+
   /** Sessions known to this desktop, newest first; the local device is flagged. */
   listSessions() {
     return Object.values(this.config.session.devices)
@@ -2278,6 +2347,7 @@ function categoryFor(docId) {
   if (docId.startsWith("store:")) return "store";
   if (docId.startsWith("presence:")) return "presence";
   if (docId.startsWith("session:")) return "session";
+  if (docId.startsWith("inventory:")) return "inventory";
   return "identities";
 }
 

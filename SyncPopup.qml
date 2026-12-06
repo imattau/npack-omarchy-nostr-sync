@@ -71,7 +71,7 @@ Item {
   readonly property var deleteTimer: deleteConfirmTimer
 
   property string view: "main"           // main | add | invite | join | rename
-  property string activeTab: "dashboard" // dashboard | compose | vault | mesh | store
+  property string activeTab: "dashboard" // dashboard | compose | vault | sessions | parity | mesh | store
   property string localError: ""
   property string copiedKey: ""
   property string confirmDelete: ""
@@ -646,6 +646,7 @@ Item {
                   { id: "compose",   icon: "󰏫", label: "Compose Note" },
                   { id: "vault",     icon: "󰌆", label: "Identity Vault (" + root.identities.length + ")" },
                   { id: "sessions",  icon: "󰍹", label: "Sessions" },
+                  { id: "parity",    icon: "󰏗", label: "Parity & Conflicts" },
                   { id: "mesh",      icon: "󰒍", label: "Mesh & Relays" },
                   { id: "store",     icon: "󰉋", label: "Shared Store" }
                 ]
@@ -1158,6 +1159,12 @@ Item {
               // ======================================= TAB: SESSIONS
               SessionsTab {
                 visible: root.view === "main" && root.activeTab === "sessions"
+                root: root
+              }
+
+              // ======================================= TAB: PARITY
+              ParityTab {
+                visible: root.view === "main" && root.activeTab === "parity"
                 root: root
               }
 
