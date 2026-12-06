@@ -6,6 +6,7 @@
 
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
 import { verifyEvent } from "./nostr.mjs";
 
 const MAX_EVENTS = 5000;
@@ -47,7 +48,15 @@ function matchesFilter(event, filter) {
 }
 
 export class Relay {
-  constructor({ path, log = () => {}, onChange = () => {}, standardFrames = false }) {
+  constructor({ path, log = () => {}, onChange = () => {}, standardFrames = false, requireAuth = false, authorize = () => true, url = () => "" }) {
+    // NIP-42. When on, a connection must prove it holds an authorised key
+    // before it can publish or subscribe. Off by default: desktops running an
+    // older client cannot answer the challenge and would be locked out.
+    this.requireAuth = requireAuth;
+    this.authorize = authorize;
+    this.relayUrl = url;
+    this.challenges = new Map(); // connection -> challenge
+    this.authed = new Set();
     this.path = path;
     // NIP-01 says ["EVENT", subId, event]. Earlier versions of this plugin sent
     // the event first, and their client reads position 1, so standard frames are
@@ -187,6 +196,15 @@ export class Relay {
     }
     const [type] = message;
 
+    if (this.requireAuth && !this.authed.has(connection) && (type === "EVENT" || type === "REQ")) {
+      if (type === "EVENT") connection.send(JSON.stringify(["OK", String(message[1]?.id || ""), false, "auth-required: authenticate first"]));
+      else connection.send(JSON.stringify(["CLOSED", String(message[1] || ""), "auth-required: authenticate first"]));
+      // The first challenge can arrive before a client is listening; repeat it with every refusal.
+      const challenge = this.challenges.get(connection);
+      if (challenge) connection.send(JSON.stringify(["AUTH", challenge]));
+      return;
+    }
+
     if (type === "EVENT") {
       const event = message[1];
       if (!event || typeof event !== "object") {
@@ -233,12 +251,19 @@ export class Relay {
     }
 
     if (type === "AUTH") {
-      // This relay has no authenticated tier; AUTH is accepted so ordinary
-      // Nostr clients do not stall waiting for an OK.
       const event = message[1];
-      if (event && typeof event.id === "string") {
+      if (!event || typeof event.id !== "string") return;
+      if (!this.requireAuth) {
         connection.send(JSON.stringify(["OK", event.id, true, ""]));
+        return;
       }
+      const challenge = this.challenges.get(connection);
+      const tag = (name) => (Array.isArray(event.tags) ? event.tags.find((t) => t[0] === name)?.[1] : "") || "";
+      const fresh = Math.abs(Math.floor(Date.now() / 1000) - Number(event.created_at)) <= 600;
+      const relayOk = !this.relayUrl() || tag("relay").replace(/\/+$/, "") === String(this.relayUrl()).replace(/\/+$/, "");
+      const ok = event.kind === 22242 && verifyEvent(event) && challenge && tag("challenge") === challenge && fresh && relayOk && this.authorize(event.pubkey);
+      if (ok) this.authed.add(connection);
+      connection.send(JSON.stringify(["OK", event.id, !!ok, ok ? "" : "restricted: not authorised"]));
       return;
     }
 
@@ -248,8 +273,13 @@ export class Relay {
   attach(connection) {
     this.subscriptions.set(connection, new Map());
     connection.on("message", (raw) => this.handle(connection, raw));
-    connection.on("close", () => this.subscriptions.delete(connection));
+    connection.on("close", () => { this.subscriptions.delete(connection); this.challenges.delete(connection); this.authed.delete(connection); });
     connection.send(JSON.stringify(["NOTICE", "omarchy-nostr-sync relay"]));
+    if (this.requireAuth) {
+      const challenge = randomBytes(16).toString("hex");
+      this.challenges.set(connection, challenge);
+      connection.send(JSON.stringify(["AUTH", challenge]));
+    }
   }
 
   stats() {

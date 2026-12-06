@@ -1294,6 +1294,8 @@ async function main() {
 
   relay = new Relay({
     standardFrames: config.relay.standardFrames === true,
+    requireAuth: config.relay.requireAuth === true,
+    authorize: (pubkey) => config.identities.some((identity) => identity.pubkey === pubkey),
     path: paths.relayEvents,
     log,
     onChange: () => {

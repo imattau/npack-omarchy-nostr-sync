@@ -288,6 +288,20 @@ export class SyncEngine {
     this.start();
   }
 
+  /** NIP-42: prove we hold the group key, then re-send the subscription the relay refused. */
+  authEvent(challenge, url) {
+    const space = this.space();
+    if (!space || typeof challenge !== "string") return null;
+    return finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [["relay", String(url || "")], ["challenge", challenge]], content: "" }, space.nsec);
+  }
+
+  answerAuth(ws, challenge, url) {
+    const event = this.authEvent(challenge, url);
+    if (!ws || !event) return;
+    ws.send(JSON.stringify(["AUTH", event]));
+    if (ws === this.ws) setTimeout(() => this.subscribe(), 300);
+  }
+
   /** Bring the set of extra relays in line with config.relay.mirrors. */
   syncMirrors() {
     const wanted = new Set((this.config.relay.mirrors || []).filter(isMirrorUrl));
@@ -302,6 +316,7 @@ export class SyncEngine {
         url,
         filter: () => { const s = this.space(); return s ? { kinds: [EVENT_KIND], "#p": [s.pubkey], limit: 5000 } : null; },
         onEvent: (event) => this.onEvent(event),
+        onAuth: (m, challenge) => { const ev = this.authEvent(challenge, url); if (ev) { m.sendRaw(["AUTH", ev]); setTimeout(() => m.subscribe(), 300); } },
         onConnected: (m) => {
           const sent = this.outbox.drain(url, (event) => m.send(event));
           // Also hand over current documents: the relay may have been offline for any of our edits.
@@ -416,6 +431,7 @@ export class SyncEngine {
     }
     if (!Array.isArray(message)) return;
     if (message[0] === "EVENT") this.onEvent(eventFromFrame(message));
+    else if (message[0] === "AUTH") this.answerAuth(this.ws, message[1], this.resolvedUrl);
     else if (message[0] === "EOSE") this.onEose();
     else if (message[0] === "CLOSED") this.lastError = String(message[2] || "relay closed the subscription").slice(0, 300);
     else if (message[0] === "NOTICE") {

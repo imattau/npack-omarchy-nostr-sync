@@ -20,10 +20,11 @@ function eventFrom(message) {
 }
 
 export class RelayMirror {
-  constructor({ url, filter, onEvent, onConnected = () => {}, log = () => {}, connect = connectWebSocket }) {
+  constructor({ url, filter, onEvent, onAuth = null, onConnected = () => {}, log = () => {}, connect = connectWebSocket }) {
     this.url = url;
     this.filter = filter; // () => REQ filter object, or null when there is no group yet
     this.onEvent = onEvent;
+    this.onAuth = onAuth;
     this.onConnected = onConnected;
     this.log = log;
     this.connect = connect;
@@ -72,6 +73,7 @@ export class RelayMirror {
         ws.on("message", (raw) => {
           let message;
           try { message = JSON.parse(raw); } catch { return; }
+          if (Array.isArray(message) && message[0] === "AUTH" && this.onAuth) this.onAuth(this, message[1]);
           if (Array.isArray(message) && message[0] === "EVENT") {
             const event = eventFrom(message);
             if (event) this.onEvent(event);
@@ -82,8 +84,7 @@ export class RelayMirror {
           this.ws = null;
           if (this.running) this.schedule();
         });
-        const filter = this.filter();
-        if (filter) ws.send(JSON.stringify(["REQ", "mirror", filter]));
+        this.subscribe();
         this.pingTimer = setInterval(() => {
           if (!this.ws) return;
           if (Date.now() - this.ws.lastSeen > 75000) this.ws.close(1001, "timed out");
@@ -107,6 +108,16 @@ export class RelayMirror {
     this.delay = Math.min(Math.round(this.delay * 1.7), 60000);
     this.timer = setTimeout(() => { this.timer = null; this.open(); }, wait);
     this.timer.unref?.();
+  }
+
+  subscribe() {
+    const filter = this.filter();
+    if (filter) this.sendRaw(["REQ", "mirror", filter]);
+  }
+
+  sendRaw(frame) {
+    if (!this.ws) return false;
+    try { this.ws.send(JSON.stringify(frame)); return true; } catch { return false; }
   }
 
   send(event) {

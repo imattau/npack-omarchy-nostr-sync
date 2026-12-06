@@ -103,3 +103,31 @@ test("the engine client reads either frame order", async () => {
   assert.deepEqual(eventFromFrame(["EVENT", e, "sync"]), e);
   assert.deepEqual(eventFromFrame(["EVENT", "sync", e]), e);
 });
+
+test("NIP-42: with requireAuth, unauthenticated connections cannot publish or subscribe; a valid AUTH unlocks them", async () => {
+  const group = randomSecret();
+  const { getPublicKey } = await import("../nostr.mjs");
+  const h = await harness({ requireAuth: true, authorize: (pk) => pk === getPublicKey(group) });
+  const c = await h.open();
+  const ev = finalizeEvent({ kind: 30078, tags: [["d", "x"]], content: "c" }, randomSecret());
+  c.ws.send(JSON.stringify(["EVENT", ev]));
+  const challenge = (await c.waitFor((m) => m[0] === "AUTH"))[1];
+  assert.match((await c.waitFor((m) => m[0] === "OK" && m[1] === ev.id))[3], /auth-required/);
+  c.ws.send(JSON.stringify(["REQ", "s", { kinds: [30078] }]));
+  assert.match((await c.waitFor((m) => m[0] === "CLOSED"))[2], /auth-required/);
+
+  // wrong key, wrong challenge
+  const bad = finalizeEvent({ kind: 22242, tags: [["challenge", challenge]], content: "" }, randomSecret());
+  c.ws.send(JSON.stringify(["AUTH", bad]));
+  assert.equal((await c.waitFor((m) => m[0] === "OK" && m[1] === bad.id))[2], false);
+  const stale = finalizeEvent({ kind: 22242, tags: [["challenge", "nope"]], content: "" }, group);
+  c.ws.send(JSON.stringify(["AUTH", stale]));
+  assert.equal((await c.waitFor((m) => m[0] === "OK" && m[1] === stale.id))[2], false);
+
+  const good = finalizeEvent({ kind: 22242, tags: [["challenge", challenge]], content: "" }, group);
+  c.ws.send(JSON.stringify(["AUTH", good]));
+  assert.equal((await c.waitFor((m) => m[0] === "OK" && m[1] === good.id))[2], true);
+  c.ws.send(JSON.stringify(["EVENT", ev]));
+  assert.equal((await c.waitFor((m) => m[0] === "OK" && m[1] === ev.id && m[2] === true)).length > 0, true);
+  c.ws.close(); await h.close();
+});

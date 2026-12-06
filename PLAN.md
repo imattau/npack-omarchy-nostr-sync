@@ -126,7 +126,7 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
 
 - [x] Extra relays (`relay mirror add|remove <wss://…>`, max 5, `mirror.mjs`): same ciphertext published to every relay and subscribed from each; LAN stays primary. Persistent outbox (`outbox.mjs`, newest event per document per relay) drains on reconnect. Tested against a real relay that starts late (unit level); not tested through two full daemons or over the internet.
 - Per-device wrapped group key (NIP-44 to device pubkey); single-device revoke.
-- NIP-42 relay auth.
+- [x] NIP-42 relay auth, opt-in (`relay.requireAuth: true` in config.json on the host; no CLI toggle, needs a daemon restart). Clients prove they hold a group identity key; relay refuses EVENT/REQ until then. Off by default because older desktops cannot answer the challenge. Tested at relay level and in a two-daemon e2e with AUTH=1. Anyone with the group key still passes: this is not per-device.
 - Short pairing code approved on the host instead of pasting an nsec.
 - [x] Hybrid logical clocks (`hlc.mjs`) for store writes: a write after seeing a remote one always orders after it, and a peer >24 h ahead is ignored. Writes carry the version they replaced, so concurrent edits are detected, both values kept (`store conflicts|resolve`), newer wins meanwhile; shown in the Parity & Conflicts tab. Old clients (no parent) fall back to plain LWW. Limit: a machine with a wrong clock can still win a *concurrent* edit; the conflict is recorded so nothing is lost.
 
