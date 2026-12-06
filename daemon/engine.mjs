@@ -483,8 +483,8 @@ export class SyncEngine {
         }
       } else if (payload && typeof payload.nsec === "string" && getPublicKey(payload.nsec) === pubkey) {
         if (identity) {
-          if (updatedAt > (identity.updatedAt || 0)) {
-            identity.label = String(payload.label || identity.label).slice(0, 60);
+          // Preserve each machine's own local alias for an already-known key.
+          if (identity.nsec !== payload.nsec && updatedAt > (identity.updatedAt || 0)) {
             identity.nsec = payload.nsec;
             identity.updatedAt = updatedAt;
             needsSave = true;

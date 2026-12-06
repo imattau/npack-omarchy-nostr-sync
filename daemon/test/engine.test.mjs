@@ -193,3 +193,38 @@ test("auto mode uses the daemon's resolved role and join mode ignores its own ad
   assert.equal(engine.relayUrl(), "ws://10.0.0.2:7777");
   engine.stop();
 });
+
+test("applyRemote preserves local alias when the same key already exists on this machine", () => {
+  const dir = join(tmpdir(), "nostr-sync-alias");
+  const sharedKey = newIdentity("Workstation");
+  const config = engineConfig({
+    deviceName: "Workstation",
+    machine: newIdentity("MachineA"),
+    space: sharedKey,
+    url: "",
+  });
+  const engine = new SyncEngine({
+    config,
+    paths: { store: join(dir, "store.json") },
+    saveConfig: () => {},
+    log: () => {},
+    changed: () => {},
+  });
+
+  // Remote peer has the exact same key under a different alias and a newer timestamp.
+  engine.applyRemote(
+    `identity:${sharedKey.pubkey}`,
+    {
+      pubkey: sharedKey.pubkey,
+      nsec: sharedKey.nsec,
+      label: "Laptop",
+      createdAt: sharedKey.createdAt,
+      source: "synced",
+    },
+    Date.now() + 60_000,
+    "remote-machine",
+  );
+
+  assert.equal(engine.config.identities[0].label, "Workstation");
+  engine.stop();
+});
