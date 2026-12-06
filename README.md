@@ -122,6 +122,7 @@ omarchy-nostr-sync snapshot list [look|ai-configs|dotfiles] | restore <category>
 omarchy-nostr-sync drop clip | file <path> | screenshot | pull [id] [--copy] | list | clear
 omarchy-nostr-sync dotfiles apply
 omarchy-nostr-sync handoff push [repo-path] [note] | pull [id] [repo-path] | list
+omarchy-nostr-sync session push [note] | list | show <device> | resume [device] [--dry-run]
 omarchy-nostr-sync sync-now
 ```
 

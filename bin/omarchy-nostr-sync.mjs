@@ -90,6 +90,15 @@ function commandFromArgv(argv) {
   if (group === "dotfiles") {
     if (action === "apply") return { cmd: "dotfiles.apply" };
   }
+  if (group === "session") {
+    if (action === "push") return { cmd: "session.push", note: rest.join(" ") };
+    if (action === "show") return { cmd: "session.show", device: rest[0] || "" };
+    if (action === "resume") {
+      const dryRun = rest.includes("--dry-run") || rest.includes("-n");
+      return { cmd: "session.resume", device: rest.filter((a) => !a.startsWith("-"))[0] || "", dryRun };
+    }
+    return { cmd: "session.list" };
+  }
   if (group === "handoff") {
     if (action === "push") return { cmd: "handoff.push", repoPath: rest[0] || process.cwd(), note: rest.slice(1).join(" ") };
     if (action === "pull") return { cmd: "handoff.pull", handoffId: rest[0] || "", repoPath: rest[1] || process.cwd() };

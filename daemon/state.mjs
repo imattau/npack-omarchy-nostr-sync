@@ -127,6 +127,7 @@ export function defaultConfig() {
       drop: true,
       store: true,
       blossom: true,
+      session: true,
       applyLook: true,
       applyAgents: true,
       applyAiConfigs: true,
@@ -151,6 +152,7 @@ export function defaultConfig() {
     aiConfigs: { lastAppliedAt: 0, configs: {}, skills: {} },
     drop: { history: [] },
     handoff: { history: [] },
+    session: { devices: {} },
     nip65: {},
     store: {},
     createdAt: Date.now(),
@@ -188,7 +190,7 @@ export function migrateConfig(input) {
   config.sync = {
     identities: true, look: true, customThemes: true, customPlugins: false,
     agents: true, aiConfigs: true, mcpConfigs: true, dotfiles: false, drop: true,
-    store: true, blossom: true,
+    store: true, blossom: true, session: true,
     applyLook: true, applyAgents: true, applyAiConfigs: true, applyDotfiles: false,
     autoApplyBarLayout: false, autoCopyDrops: false,
     ...(config.sync || {}),
@@ -205,6 +207,8 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.drop.history)) config.drop.history = [];
   config.handoff = { history: [], ...(config.handoff || {}) };
   if (!Array.isArray(config.handoff.history)) config.handoff.history = [];
+  config.session = { devices: {}, ...(config.session || {}) };
+  if (!config.session.devices || typeof config.session.devices !== "object") config.session.devices = {};
   config.nip65 = sanitizeNip65Map(config.nip65);
   config.store = config.store && typeof config.store === "object" ? config.store : {};
 

@@ -9,6 +9,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connectWebSocket } from "./ws.mjs";
@@ -45,6 +46,7 @@ import {
   readPortableMcpConfigs,
   applyPortableMcpConfig,
 } from "./ai-configs.mjs";
+import { captureSession, planResume, resumeSession, SESSION_VERSION } from "./session.mjs";
 import { captureGitHandoff, applyGitHandoff, MAX_HANDOFF_HISTORY } from "./handoff.mjs";
 import {
   captureCustomTheme,
@@ -120,6 +122,7 @@ export class SyncEngine {
     this.dotfileDocsCache = new Map();
     this.dropDocsCache = new Map();
     this.handoffDocsCache = new Map();
+    this.sessionDocsCache = new Map();
     this.aiConfigApplying = false;
     this.dotfileApplying = false;
     this.replicatingBlobs = false;
@@ -630,6 +633,16 @@ export class SyncEngine {
           }
         }
       }
+    } else if (docId.startsWith("session:")) {
+      if (this.config.sync.session && payload && typeof payload === "object" && payload.v === SESSION_VERSION
+          && typeof payload.device === "string" && Array.isArray(payload.windows)) {
+        const prev = this.config.session.devices[payload.device];
+        if (!prev || updatedAt >= (prev.capturedAt || 0)) {
+          this.sessionDocsCache.set(docId, { payload, updatedAt });
+          this.config.session.devices[payload.device] = payload;
+          needsSave = true;
+        }
+      }
     } else if (docId.startsWith("handoff:")) {
       if (payload && typeof payload === "object" && payload.id) {
         this.handoffDocsCache.set(docId, { payload, updatedAt });
@@ -835,6 +848,9 @@ export class SyncEngine {
     }
     if (this.config.sync.aiConfigs) {
       for (const [docId, entry] of this.aiConfigDocsCache) docs.set(docId, entry);
+    }
+    if (this.config.sync.session) {
+      for (const [docId, entry] of this.sessionDocsCache) docs.set(docId, entry);
     }
     return docs;
   }
@@ -1749,6 +1765,50 @@ export class SyncEngine {
     return { ok: true, handoff: payload };
   }
 
+  /** Capture what is open on this desktop and publish it as this device's session. */
+  async pushSession(note = "", deps = {}) {
+    if (!this.config.sync.session) return { ok: false, error: "Session sync is turned off." };
+    const captured = await captureSession({ home: homedir(), ...deps });
+    const device = this.config.deviceName;
+    const payload = { ...captured, device, note: String(note || "").slice(0, 240) };
+    const docId = `session:${safePart(device)}`;
+    this.sessionDocsCache.set(docId, { payload, updatedAt: captured.capturedAt });
+    this.config.session.devices[device] = payload;
+    this.persist();
+    const published = this.publishNow(docId, payload, captured.capturedAt);
+    this.changed();
+    return { ok: true, published, session: payload };
+  }
+
+  /** Sessions known to this desktop, newest first; the local device is flagged. */
+  listSessions() {
+    return Object.values(this.config.session.devices)
+      .map((s) => ({
+        device: s.device,
+        local: s.device === this.config.deviceName,
+        capturedAt: s.capturedAt,
+        note: s.note || "",
+        windows: s.windows.length,
+        repos: (s.repos || []).length,
+      }))
+      .sort((a, b) => b.capturedAt - a.capturedAt);
+  }
+
+  /** Plan (and optionally launch) another device's session here. */
+  async resumeSession(device = "", { dryRun = false, deps = {} } = {}) {
+    const all = Object.values(this.config.session.devices);
+    const pool = device ? all.filter((s) => s.device === device) : all.filter((s) => s.device !== this.config.deviceName);
+    const session = pool.sort((a, b) => b.capturedAt - a.capturedAt)[0];
+    if (!session) {
+      return { ok: false, error: device ? `No session from "${device}".` : "No session from another desktop yet." };
+    }
+    const home = homedir();
+    const plan = planResume(session, { home, exists: (p) => existsSync(p), ...deps });
+    if (dryRun) return { ok: true, dryRun: true, from: session.device, capturedAt: session.capturedAt, plan };
+    const result = await resumeSession(plan, deps);
+    return { ok: true, from: session.device, capturedAt: session.capturedAt, plan, ...result };
+  }
+
   async pullHandoff(handoffId, repoPath) {
     const list = Array.isArray(this.config.handoff?.history) ? this.config.handoff.history : [];
     const item = handoffId ? list.find((e) => e.id === handoffId) : list[0];
@@ -1980,6 +2040,7 @@ function categoryFor(docId) {
   if (docId.startsWith("ai-config:") || docId.startsWith("ai-skill:")) return "aiConfigs";
   if (docId.startsWith("store:")) return "store";
   if (docId.startsWith("presence:")) return "presence";
+  if (docId.startsWith("session:")) return "session";
   return "identities";
 }
 

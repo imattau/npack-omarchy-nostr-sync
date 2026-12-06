@@ -723,6 +723,21 @@ async function handleCommand(command) {
         broadcastStatus();
         return { id, ok: true };
       }
+      case "session.push": {
+        const result = await engine.pushSession(String(command.note || ""));
+        return { id, ...result };
+      }
+      case "session.list": {
+        return { id, ok: true, data: { sessions: engine.listSessions() } };
+      }
+      case "session.show": {
+        const s = engine.config.session.devices[String(command.device || "")];
+        return s ? { id, ok: true, data: { session: s } } : { id, ok: false, error: "No such session." };
+      }
+      case "session.resume": {
+        const result = await engine.resumeSession(String(command.device || ""), { dryRun: command.dryRun === true });
+        return { id, ...result };
+      }
       case "handoff.list": {
         return { id, ok: true, data: { handoffs: statusSnapshot().handoffs } };
       }

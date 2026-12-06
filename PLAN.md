@@ -57,13 +57,32 @@ Sync today means "keep settings equal". Swapping machines also needs:
 
 ## Phase 1: "Continue on..." (session handoff)
 
-- New `session:<device>` document: Hyprland workspace/client layout
-  (`hyprctl clients -j`), terminal cwds, repos (branch, dirty, unpushed),
-  recent Claude Code session ids, ncc-browser tabs if exposed.
-- Push manually (bar action + hotkey "Send to <device>") or on lock/suspend.
-- Target shows "Continue from <device>?". Accept: apply repo state, open
-  terminals in the right cwds, offer `claude --resume`.
-- Repos are discovered from terminal cwds; no per-repo configuration.
+Built (`daemon/session.mjs`, `omarchy-nostr-sync session ...`):
+- [x] Capture: Hyprland windows + workspaces, per-window process tree from /proc
+      (works for any terminal, including `org.omarchy.agent`), watched programs
+      (claude, nvim, ...) and shell cwds, newest Claude Code session id per
+      directory, git repo state (branch, HEAD, dirty files, unpushed, remote with
+      credentials stripped). No argv, no file contents.
+- [x] Publish as `session:<device>` (NIP-44 encrypted, one doc per device,
+      replaced on each push, republished on reconnect). `sync.session` flag.
+- [x] `session push|list|show|resume [device] [--dry-run]`; resume plans
+      terminals with `omarchy-launch-terminal --dir=... -- claude --resume <id>`
+      placed on the original workspace; skips missing dirs and non-terminals.
+- [x] Tests: `daemon/test/session.test.mjs` (fake /proc, real git) and
+      `daemon/test/e2e-session.sh` (two real daemons on localhost).
+
+Not built yet:
+- [ ] Repo state transfer on resume: link a handoff (patch + untracked, plus
+      `git bundle` for unpushed commits) per dirty/unpushed repo, apply before
+      launching terminals. Existing `handoff` is manual and per-repo.
+- [ ] Auto-push on lock/suspend; "Continue from <device>?" notification with a
+      Continue action; bar action and hotkey "Send to <device>".
+- [ ] Panel card: list devices' sessions, Continue button, dry-run preview.
+- [ ] Real (non-dry-run) resume has not been exercised on a live desktop.
+- [ ] Claude session transcripts live in ~/.claude, not synced: `--resume <id>`
+      only works if that transcript exists on the target. Decide: sync
+      transcripts (large, private) vs. start fresh with a handoff note.
+- [ ] ncc-browser tabs; Hyprland window geometry/ordering.
 
 ## Phase 2: Machine parity
 
