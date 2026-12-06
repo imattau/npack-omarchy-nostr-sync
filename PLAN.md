@@ -102,8 +102,7 @@ Nostr events, data on git/Grasp servers, `git-remote-nostr` remote helper.
       Fonts are covered by the package list and look sync.
 - [x] Profiles: tags + per-machine exclusions (`profile tag|exclude|system`).
 - [x] Parity & Conflicts tab (counts per desktop, Review & install, conflict buttons).
-- [ ] Capture runs on this machine only against fake pacman in tests; live read-only
-      capture gave 48 packages / 9 webapps / 0 themes. Real installs were never run.
+- [x] Verified across two real desktops (2026-12-06): the second desktop's inventory (58 packages) reached this one and `inventory diff` listed the 8 it lacks; `inventory install` without `--yes` only showed the plan. Real installs were never run. Both desktops share the device name `omarchy`, which exposed (and led to fixing) a name-collision bug.
 - Git-backed config history: a local git repo of synced config (not secrets)
   replaces the 5-snapshot limit; gives unlimited undo, diffs, and the merge
   base for three-way merge after offline divergence. Optional ngit mirror only
