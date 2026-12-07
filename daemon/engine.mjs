@@ -8,6 +8,7 @@
 // spaces of two different sync groups never mix.
 
 import { createHash, randomBytes } from "node:crypto";
+import net from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { homedir } from "node:os";
@@ -151,6 +152,7 @@ export class SyncEngine {
     this.seenWrapIds = new Set();
     this.natStatus = null;
     this.remoteEndpoints = new Map();
+    this.verifiedRemoteEndpoint = "";
     this.clipboardApply = null; // set by the daemon: writes text to the local clipboard
     this.lastClipboard = "";
     this.outbox = new Outbox(paths?.outbox || "", { log: (m) => this.log(m) });
@@ -190,6 +192,7 @@ export class SyncEngine {
     if (relay.mode === "off" || relay.mode === "join-off") return "";
     if (relay.networkMode === "remote") {
       if (relay.remoteUrl && relay.offLanFallback) return String(relay.remoteUrl).trim().replace(/\/+$/, "");
+      if (this.verifiedRemoteEndpoint) return this.verifiedRemoteEndpoint;
       return "";
     }
     if (relay.mode === "host") return `ws://127.0.0.1:${relay.port}`;
@@ -598,6 +601,61 @@ export class SyncEngine {
     );
   }
 
+  probeTcpEndpoint(wsUrl, timeoutMs = 2500) {
+    return new Promise((resolve) => {
+      let parsed;
+      try {
+        parsed = new URL(wsUrl);
+      } catch {
+        resolve(false);
+        return;
+      }
+      const host = parsed.hostname;
+      const port = Number(parsed.port) || (parsed.protocol === "wss:" ? 443 : 80);
+      if (!host || !port) { resolve(false); return; }
+      const socket = net.connect({ host, port });
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), timeoutMs);
+      timer.unref?.();
+      socket.on("connect", () => done(true));
+      socket.on("error", () => done(false));
+    });
+  }
+
+  async probeRemoteEndpoints() {
+    if (this.probingEndpoint || this.config.relay?.networkMode !== "remote") return;
+    this.probingEndpoint = true;
+    try {
+      const candidates = [...this.remoteEndpoints.values()]
+        .filter((ep) => ep && typeof ep.wsUrl === "string" && /^wss?:\/\//i.test(ep.wsUrl))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      let chosen = "";
+      for (const ep of candidates) {
+        const clean = ep.wsUrl.trim().replace(/\/+$/, "");
+        if (await this.probeTcpEndpoint(clean)) {
+          chosen = clean;
+          break;
+        }
+      }
+      if (chosen !== this.verifiedRemoteEndpoint) {
+        this.verifiedRemoteEndpoint = chosen;
+        this.log(chosen ? `remote direct endpoint reachable: ${chosen}` : "no direct remote endpoint reachable; using public relays");
+        if (this.running && chosen && !this.ws && !this.connecting) this.connect();
+        if (chosen && this.config.folders?.length && typeof this.onFolderChange === "function") this.onFolderChange();
+        this.changed();
+      }
+    } finally {
+      this.probingEndpoint = false;
+    }
+  }
+
   connect() {
     if (!this.running || this.ws || this.connecting) return;
     const url = this.relayUrl();
@@ -647,6 +705,10 @@ export class SyncEngine {
           && /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|timed out/i.test(message)
           && typeof this.onAutoRemoteFailed === "function") {
           this.onAutoRemoteFailed(url, message);
+        }
+        if (this.config.relay.networkMode === "remote" && url === this.verifiedRemoteEndpoint
+          && /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|timed out/i.test(message)) {
+          this.verifiedRemoteEndpoint = "";
         }
         if (this.running) this.scheduleReconnect();
         this.changed();
@@ -887,6 +949,9 @@ export class SyncEngine {
     if (docId.startsWith("endpoint:")) {
       if (payload && typeof payload === "object" && typeof payload.wsUrl === "string") {
         this.remoteEndpoints.set(author, { ...payload, device, updatedAt });
+        if (this.config.relay?.networkMode === "remote") {
+          this.probeRemoteEndpoints().catch(() => {});
+        }
         if (this.config.folders?.length && typeof this.onFolderChange === "function") this.onFolderChange();
         this.changed();
       }
@@ -1514,6 +1579,8 @@ export class SyncEngine {
     }
     if (networkMode && ["home", "remote"].includes(networkMode) && networkMode !== relay.networkMode) {
       relay.networkMode = networkMode;
+      if (networkMode === "home") this.verifiedRemoteEndpoint = "";
+      else this.probeRemoteEndpoints().catch(() => {});
       changed = true;
       publicChanged = true;
     }

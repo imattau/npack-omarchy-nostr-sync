@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.2
+
+- Remote Direct Endpoint Auto-Wiring: Remote machines now automatically probe Home's gift-wrapped `endpoint:` announcement (`probeTcpEndpoint` / `probeRemoteEndpoints` in `daemon/engine.mjs`) and route `relayUrl()`, `graspBaseUrl()`, and `blossomBaseUrl()` through it when reachable, falling back cleanly to public relays when unreachable.
+
 ## 0.11.1
 
 - Auto-commit folder changes: `autoCommitWorktree` in `daemon/folders.mjs` and `daemon/foldersync.mjs` automatically stages and commits dirty/untracked local changes before snapshotting and merging peer changes so folder sync no longer stalls waiting for manual commits.

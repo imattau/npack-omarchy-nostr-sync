@@ -56,6 +56,7 @@ c.relay.allowRemoteAccess = true;
 c.relay.publicRelays = [pubUrl];
 c.relay.stunServers = ["127.0.0.1:1"]; // force fallback to IP echo service
 c.relay.ipEchoUrls = [echoUrl];
+if (device === "homebox") c.relay.publicEndpoint = \`ws://127.0.0.1:\${port}\`;
 const file = path.join(home, ".config", "omarchy", "nostr-sync", "config.json");
 fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, JSON.stringify(c), { mode: 0o600 });
@@ -103,7 +104,17 @@ done
 cli A store get laptop-key | grep -q "from-remote" || fail "A did not receive gift-wrapped store update from B"
 cli B store get remote-key | grep -q "from-home" || fail "B did not receive gift-wrapped store update from A"
 
-# 6. Verify the public relay ONLY holds kind 1059 gift-wrapped events (never kind 30078 metadata)
+# 6. Verify Remote B automatically discovered Home A's exposed GRASP/Relay/Blossom endpoint
+for i in $(seq 1 20); do
+  stB2=$(cli B status)
+  echo "$stB2" | grep -q "\"url\": \"http://127.0.0.1:$A_PORT\"" && break
+  sleep 0.5
+done
+stB2=$(cli B status)
+echo "$stB2" | grep -q "\"url\": \"ws://127.0.0.1:$A_PORT\"" || fail "B did not auto-wire Home A's direct relay endpoint: $stB2"
+echo "$stB2" | grep -q "\"url\": \"http://127.0.0.1:$A_PORT\"" || fail "B did not auto-wire Home A's GRASP endpoint: $stB2"
+
+# 7. Verify the public relay ONLY holds kind 1059 gift-wrapped events (never kind 30078 metadata)
 sleep 1
 node -e '
 const fs = require("fs");
