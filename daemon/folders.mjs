@@ -184,7 +184,13 @@ export function git(repoPath, args, { env = {}, timeout = 30000, maxBuffer = 16 
       encoding: "utf8",
     }, (error, stdout, stderr) => {
       if (error) {
-        const message = String(stderr || stdout || error.message).trim().split("\n").slice(-4).join(" ");
+        const stderrText = String(stderr || "").trim();
+        const timedOut = Boolean(error.killed && error.signal === "SIGTERM" && timeout > 0 && !stderrText);
+        const cmd = args[0] ? `git ${args[0]}` : "git";
+        const duration = timeout >= 1000 ? `${Math.round(timeout / 1000)}s` : `${timeout}ms`;
+        const message = timedOut
+          ? `${cmd} timed out after ${duration}${args[0] === "add" ? "; exclude large directories or build artifacts" : ""}`
+          : String(stderrText || stdout || error.message).trim().split("\n").slice(-4).join(" ");
         reject(Object.assign(new Error(message || "git failed"), { code: error.code, stdout, stderr }));
         return;
       }
@@ -286,8 +292,9 @@ export async function snapshotWorktree(repoPath, { deviceName = "Desktop", devic
     return { commit, changed: tree !== headTree, ref, hadHead: !!head };
   } finally {
     // The temp index is an implementation detail; a stale one is harmless but
-    // the refs are the real state, so remove it to keep .git tidy.
+    // the refs are the real state, so remove it (and any leftover lock) to keep .git tidy.
     try { await unlink(indexFile); } catch { /* absent */ }
+    try { await unlink(`${indexFile}.lock`); } catch { /* absent */ }
   }
 }
 

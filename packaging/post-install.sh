@@ -67,11 +67,38 @@ cp -a "$payload/." "$stage/"
 chmod +x "$stage/daemon/run.sh" "$stage/bin/omarchy-nostr-sync" "$stage/bin/omarchy-nostr-sync.mjs" 2>/dev/null || true
 omarchy plugin validate "$stage"
 
-if [[ "$was_installed" -eq 1 ]]; then
+stop_existing_daemon() {
+  local daemon_pat="$target/daemon/sync-daemon.mjs"
+  local uid
+  uid=$(id -u)
+  omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
   if [[ -x "$target/daemon/run.sh" ]]; then
     "$target/daemon/run.sh" --stop >/dev/null 2>&1 || true
   fi
-  omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
+  if ! command -v pgrep >/dev/null 2>&1; then
+    return 0
+  fi
+  local i pids=""
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    pids=$(pgrep -u "$uid" -f "$daemon_pat" 2>/dev/null || true)
+    [[ -z "$pids" ]] && return 0
+    sleep 0.2
+  done
+  local pid children=""
+  for pid in $pids; do
+    children="$children $(pgrep -u "$uid" -P "$pid" 2>/dev/null || true)"
+  done
+  kill -TERM $pids $children 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    pids=$(pgrep -u "$uid" -f "$daemon_pat" 2>/dev/null || true)
+    [[ -z "$pids" ]] && return 0
+    sleep 0.2
+  done
+  kill -KILL $pids $children 2>/dev/null || true
+}
+
+if [[ "$was_installed" -eq 1 ]]; then
+  stop_existing_daemon
 fi
 atomic_replace "$stage" "$target"
 trap - EXIT

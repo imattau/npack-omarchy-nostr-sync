@@ -1564,6 +1564,7 @@ async function shutdown() {
     // best effort
   }
   if (discovery) discovery.stop();
+  if (clipboardWatcher) clipboardWatcher.stop();
   if (engine) engine.stop();
   if (lockWatcher) lockWatcher.stop();
   if (sleepWatcher) sleepWatcher.stop();

@@ -16,6 +16,7 @@ import {
   mergePeer,
   listPeerRefs,
   folderStatus,
+  git,
   writeExcludes,
   folderRepoUrl,
   snapshotRef,
@@ -137,6 +138,15 @@ test("grasp serves an authenticated push and fetch over git smart http", async (
   }
 });
 
+test("git reports a clear timeout message instead of a generic Command failed error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "folders-timeout-"));
+  await ensureGitRepo(dir);
+  await assert.rejects(
+    () => git(dir, ["-c", "alias.slow=!sleep 2", "slow"], { timeout: 50 }),
+    /timed out after 50ms/,
+  );
+});
+
 test("a conflicting peer merge is aborted and reported without leaving markers", async () => {
   const home = mkdtempSync(join(tmpdir(), "folders-conflict-"));
   const base = join(home, "base");
@@ -194,4 +204,13 @@ test("grasp rejects requests without a NIP-98 credential or with the wrong path"
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("git reports a clear timeout message instead of a generic Command failed error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "folders-timeout-"));
+  await ensureGitRepo(dir);
+  await assert.rejects(
+    () => git(dir, ["-c", "alias.slow=!sleep 2", "slow"], { timeout: 50 }),
+    /timed out after 50ms/,
+  );
 });

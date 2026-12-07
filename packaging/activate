@@ -47,6 +47,36 @@ atomic_replace() {
   rm -rf -- "$old"
 }
 
+stop_existing_daemon() {
+  local daemon_pat="$target/daemon/sync-daemon.mjs"
+  local uid
+  uid=$(id -u)
+  omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
+  if [[ -x "$target/daemon/run.sh" ]]; then
+    "$target/daemon/run.sh" --stop >/dev/null 2>&1 || true
+  fi
+  if ! command -v pgrep >/dev/null 2>&1; then
+    return 0
+  fi
+  local i pids=""
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    pids=$(pgrep -u "$uid" -f "$daemon_pat" 2>/dev/null || true)
+    [[ -z "$pids" ]] && return 0
+    sleep 0.2
+  done
+  local pid children=""
+  for pid in $pids; do
+    children="$children $(pgrep -u "$uid" -P "$pid" 2>/dev/null || true)"
+  done
+  kill -TERM $pids $children 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    pids=$(pgrep -u "$uid" -f "$daemon_pat" 2>/dev/null || true)
+    [[ -z "$pids" ]] && return 0
+    sleep 0.2
+  done
+  kill -KILL $pids $children 2>/dev/null || true
+}
+
 mkdir -p "$plugins_dir"
 stage=$(mktemp -d "$plugins_dir/.npack-activate.XXXXXX")
 cleanup() { rm -rf -- "$stage"; }
@@ -55,6 +85,9 @@ cp -a "$source_dir/." "$stage/"
 : > "$stage/.npack-managed"
 chmod +x "$stage/daemon/run.sh" "$stage/bin/omarchy-nostr-sync" "$stage/bin/omarchy-nostr-sync.mjs" 2>/dev/null || true
 omarchy plugin validate "$stage"
+if [[ -e "$target" || -L "$target" ]]; then
+  stop_existing_daemon
+fi
 # The old copy is only replaced once the new one has validated, and the
 # replacement is atomic, so a failed copy or validation leaves it untouched.
 atomic_replace "$stage" "$target"

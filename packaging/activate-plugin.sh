@@ -18,8 +18,39 @@ if [[ ! -d "$source_dir" ]]; then
   echo "npack plugin payload is missing: $source_dir" >&2
   exit 1
 fi
+stop_existing_daemon() {
+  local daemon_pat="$target/daemon/sync-daemon.mjs"
+  local uid
+  uid=$(id -u)
+  omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
+  if [[ -x "$target/daemon/run.sh" ]]; then
+    "$target/daemon/run.sh" --stop >/dev/null 2>&1 || true
+  fi
+  if ! command -v pgrep >/dev/null 2>&1; then
+    return 0
+  fi
+  local i pids=""
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    pids=$(pgrep -u "$uid" -f "$daemon_pat" 2>/dev/null || true)
+    [[ -z "$pids" ]] && return 0
+    sleep 0.2
+  done
+  local pid children=""
+  for pid in $pids; do
+    children="$children $(pgrep -u "$uid" -P "$pid" 2>/dev/null || true)"
+  done
+  kill -TERM $pids $children 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    pids=$(pgrep -u "$uid" -f "$daemon_pat" 2>/dev/null || true)
+    [[ -z "$pids" ]] && return 0
+    sleep 0.2
+  done
+  kill -KILL $pids $children 2>/dev/null || true
+}
+
 if [[ -e "$target" || -L "$target" ]]; then
   if [[ -f "$target/.npack-managed" || "${1:-}" == "--force" ]]; then
+    stop_existing_daemon
     rm -rf -- "$target"
   else
     echo "$target already exists and is not npack-managed; remove or rename it (or pass --force) before activating this npack copy" >&2

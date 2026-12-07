@@ -2,6 +2,7 @@
 // GRASP server beside the relay, peer snapshots merged back. Status and
 // conflicts survive daemon restarts in state/folders.json.
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
   ensureGitRepo,
@@ -216,7 +217,7 @@ export class FolderSync {
       return { id: folder.id, ok: false, error: "No git server is reachable through the relay." };
     }
     try {
-      if (!isGitRepo(target.path)) {
+      if (!(await isGitRepo(target.path))) {
         if (folder.mode === "push") {
           throw new Error("Folder is missing on this desktop; nothing to push.");
         }
@@ -324,7 +325,12 @@ export class FolderSync {
     } catch (error) {
       const message = String(error?.message || error).slice(0, 300);
       this.log(`folder ${folder.name}: ${message}`);
-      this.updateStatus(folder, { lastError: message, lastSyncAt: current.lastSyncAt || 0 });
+      this.updateStatus(folder, {
+        exists: existsSync(target.path),
+        isRepo: await isGitRepo(target.path).catch(() => false),
+        lastError: message,
+        lastSyncAt: current.lastSyncAt || 0,
+      });
       return { id: folder.id, ok: false, error: message };
     }
   }

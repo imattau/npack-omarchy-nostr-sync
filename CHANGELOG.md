@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.4
+
+- Fix: timed-out `git` commands in Synced Folders (such as `git add -A` on very large directories) now report `git <cmd> timed out after <duration>` instead of a generic `Command failed: git -C ...` error, and `snapshotWorktree` cleans up leftover `.lock` files on its temporary index.
+- Fix: `syncFolderNow` awaits `isGitRepo` and preserves `exists` / `isRepo` status when a sync fails.
+- Fix: `npack` post-install and activation scripts now disable the plugin, stop the daemon, wait for exit, and terminate any lingering `sync-daemon.mjs` processes and their direct children before replacing the plugin; daemon shutdown also stops `clipboardWatcher`.
+
 ## 0.10.3
 
 - Fix: the Publish Note button in Compose no longer hangs off the card edge; the relay field shrinks to make room for it.
