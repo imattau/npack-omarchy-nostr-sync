@@ -28,6 +28,7 @@ BarWidget {
   readonly property var sync: status && status.sync ? status.sync : ({})
   readonly property int identityCount: status && status.identities ? status.identities.length : 0
   readonly property string relayMode: relay.mode || ""
+  readonly property string networkMode: relay.networkMode || "home"
   readonly property bool hasError: !!(relay.error || sync.lastError || actionError)
   readonly property bool relayUp: relay.connected === true
   readonly property bool synced: sync.synced === true
@@ -111,9 +112,9 @@ BarWidget {
         ? strings.t("tooltip.error")
         : root.relayMode === "off"
           ? strings.t("tooltip.paused")
-          : root.synced
-            ? strings.tn("tooltip.synced", root.identityCount).arg(Commons.I18n.formatNumber(root.identityCount))
-            : strings.t("tooltip.connecting")
+          : (root.synced
+              ? strings.tn("tooltip.synced", root.identityCount).arg(Commons.I18n.formatNumber(root.identityCount))
+              : strings.t("tooltip.connecting")) + (root.networkMode === "remote" ? " · Remote" : " · Home")
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) root.syncNow()
       else root.togglePanel()
@@ -157,6 +158,9 @@ BarWidget {
     }
     function onClosed() {
       root.close()
+    }
+    function onReopen() {
+      root.popupOpen = true
     }
   }
 

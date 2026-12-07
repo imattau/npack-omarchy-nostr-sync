@@ -20,10 +20,11 @@ function eventFrom(message) {
 }
 
 export class RelayMirror {
-  constructor({ url, filter, onEvent, onAuth = null, onConnected = () => {}, log = () => {}, connect = connectWebSocket }) {
+  constructor({ url, filter, onEvent, onEose = () => {}, onAuth = null, onConnected = () => {}, log = () => {}, connect = connectWebSocket }) {
     this.url = url;
     this.filter = filter; // () => REQ filter object, or null when there is no group yet
     this.onEvent = onEvent;
+    this.onEose = onEose;
     this.onAuth = onAuth;
     this.onConnected = onConnected;
     this.log = log;
@@ -74,6 +75,7 @@ export class RelayMirror {
           let message;
           try { message = JSON.parse(raw); } catch { return; }
           if (Array.isArray(message) && message[0] === "AUTH" && this.onAuth) this.onAuth(this, message[1]);
+          if (Array.isArray(message) && message[0] === "EOSE") this.onEose(this);
           if (Array.isArray(message) && message[0] === "EVENT") {
             const event = eventFrom(message);
             if (event) this.onEvent(event);

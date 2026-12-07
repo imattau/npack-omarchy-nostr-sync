@@ -97,7 +97,11 @@ Rectangle {
   Dialogs.FolderDialog {
     id: picker
     title: "Select a folder to sync"
-    onAccepted: tab.pathDraft = tab.urlToPath(selectedFolder)
+    onAccepted: {
+      tab.pathDraft = tab.urlToPath(selectedFolder)
+      root.reopen()
+    }
+    onRejected: root.reopen()
   }
 
   Column {
@@ -205,7 +209,10 @@ Rectangle {
             id: browseButton
             text: "Browse…"
             bordered: true
-            onClicked: picker.open()
+            onClicked: {
+              root.close()
+              Qt.callLater(function() { picker.open() })
+            }
           }
 
           Controls.TextField {

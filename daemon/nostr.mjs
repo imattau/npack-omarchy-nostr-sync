@@ -7,7 +7,7 @@
 // The implementation follows BIP 340 and NIP 44 v2 exactly; the test suite
 // pins it against published vectors and against @noble/curves.
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 const P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -524,4 +524,88 @@ export function randomSecret() {
     if (value > 0n && value < N) return bytesToHex(candidate);
   }
   throw new Error("could not generate a key");
+}
+
+// ---------------------------------------------------------------- NIP-59 Gift Wrap
+
+const TWO_DAYS_SEC = 2 * 24 * 60 * 60;
+
+export function randomPastTimestamp(maxSkewSec = TWO_DAYS_SEC) {
+  const skew = Math.max(0, Math.floor(Number(maxSkewSec) || 0));
+  return Math.floor(Date.now() / 1000) - (skew > 0 ? randomInt(0, skew + 1) : 0);
+}
+
+/**
+ * Create an unsigned NIP-59 rumor event with a deterministic event id.
+ */
+export function createRumor({ pubkey, kind, tags = [], content = "", created_at }) {
+  const withoutId = {
+    pubkey,
+    created_at: Number(created_at) || Math.floor(Date.now() / 1000),
+    kind: Number(kind),
+    tags: Array.isArray(tags) ? tags : [],
+    content: String(content ?? ""),
+  };
+  return { ...withoutId, id: eventId(withoutId) };
+}
+
+/**
+ * NIP-59: seal a rumor (kind 13) with senderNsec and gift-wrap (kind 1059)
+ * with a one-time ephemeral key addressed to recipientPubkey.
+ */
+export function giftWrap({ senderNsec, recipientPubkey, rumor, maxSkewSec = TWO_DAYS_SEC }) {
+  const senderPubkey = getPublicKey(senderNsec);
+  if (rumor?.pubkey && rumor.pubkey !== senderPubkey) {
+    throw new Error("rumor pubkey must match sender");
+  }
+  const cleanRumor = rumor && rumor.id
+    ? rumor
+    : createRumor({
+      pubkey: senderPubkey,
+      kind: rumor?.kind ?? 14,
+      tags: rumor?.tags ?? [],
+      content: rumor?.content ?? "",
+      created_at: rumor?.created_at,
+    });
+  const sealKey = nip44ConversationKey(senderNsec, recipientPubkey);
+  const seal = finalizeEvent(
+    {
+      kind: 13,
+      created_at: randomPastTimestamp(maxSkewSec),
+      tags: [],
+      content: nip44Encrypt(JSON.stringify(cleanRumor), sealKey),
+    },
+    senderNsec,
+  );
+  const ephemeralNsec = randomSecret();
+  const wrapKey = nip44ConversationKey(ephemeralNsec, recipientPubkey);
+  return finalizeEvent(
+    {
+      kind: 1059,
+      created_at: randomPastTimestamp(maxSkewSec),
+      tags: [["p", recipientPubkey]],
+      content: nip44Encrypt(JSON.stringify(seal), wrapKey),
+    },
+    ephemeralNsec,
+  );
+}
+
+/**
+ * NIP-59: unwrap a kind 1059 gift wrap addressed to recipientNsec.
+ * Returns { rumor, senderPubkey, wrapId } or null if invalid/unreadable.
+ */
+export function giftUnwrap({ event, recipientNsec }) {
+  try {
+    if (!event || event.kind !== 1059 || !verifyEvent(event)) return null;
+    const wrapKey = nip44ConversationKey(recipientNsec, event.pubkey);
+    const seal = JSON.parse(nip44Decrypt(event.content, wrapKey));
+    if (!seal || seal.kind !== 13 || !verifyEvent(seal)) return null;
+    const sealKey = nip44ConversationKey(recipientNsec, seal.pubkey);
+    const rumor = JSON.parse(nip44Decrypt(seal.content, sealKey));
+    if (!rumor || typeof rumor !== "object" || rumor.pubkey !== seal.pubkey) return null;
+    if (rumor.id && eventId(rumor) !== rumor.id) return null;
+    return { rumor, senderPubkey: seal.pubkey, wrapId: event.id };
+  } catch {
+    return null;
+  }
 }

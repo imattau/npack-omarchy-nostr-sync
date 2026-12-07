@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   getPublicKey, schnorrSign, schnorrVerify, encodeNsec, encodeNpub, decodeNsec, decodeNpub,
   nip44ConversationKey, nip44Encrypt, nip44Decrypt, finalizeEvent, verifyEvent, randomSecret, hexToBytes,
+  createRumor, giftWrap, giftUnwrap,
 } from "../nostr.mjs";
 
 const hex = (n) => n.toString(16).padStart(64, "0");
@@ -67,4 +68,48 @@ test("events verify, and any edit breaks the signature", () => {
   assert.equal(ev.pubkey, getPublicKey(sk));
   assert.equal(verifyEvent({ ...ev, content: "hI" }), false);
   assert.equal(verifyEvent({ ...ev, created_at: ev.created_at + 1 }), false);
+});
+
+test("NIP-59 giftWrap / giftUnwrap round-trip, ephemeral key, and impersonation check", () => {
+  const sender = randomSecret();
+  const senderPk = getPublicKey(sender);
+  const recipient = randomSecret();
+  const recipientPk = getPublicKey(recipient);
+  const stranger = randomSecret();
+
+  const rumor = createRumor({
+    pubkey: senderPk,
+    kind: 30078,
+    tags: [["d", "omarchy-sync:1:store:theme"]],
+    content: JSON.stringify({ v: 1, docId: "store:theme", updatedAt: 1700000000, payload: { value: "nord" } }),
+  });
+  const wrap = giftWrap({ senderNsec: sender, recipientPubkey: recipientPk, rumor });
+  assert.equal(wrap.kind, 1059);
+  assert.equal(verifyEvent(wrap), true);
+  assert.notEqual(wrap.pubkey, senderPk);
+  assert.deepEqual(wrap.tags, [["p", recipientPk]]);
+
+  const unwrapped = giftUnwrap({ event: wrap, recipientNsec: recipient });
+  assert.ok(unwrapped);
+  assert.equal(unwrapped.senderPubkey, senderPk);
+  assert.equal(unwrapped.rumor.content, rumor.content);
+  assert.equal(giftUnwrap({ event: wrap, recipientNsec: stranger }), null);
+
+  // Impersonation: rumor.pubkey !== seal.pubkey must be rejected
+  const fakeRumor = createRumor({ pubkey: getPublicKey(stranger), kind: 14, content: "spoof" });
+  assert.throws(() => giftWrap({ senderNsec: sender, recipientPubkey: recipientPk, rumor: fakeRumor }));
+  const spoofSeal = finalizeEvent({
+    kind: 13,
+    created_at: 1700000000,
+    tags: [],
+    content: nip44Encrypt(JSON.stringify(fakeRumor), nip44ConversationKey(sender, recipientPk)),
+  }, sender);
+  const eph = randomSecret();
+  const spoofWrap = finalizeEvent({
+    kind: 1059,
+    created_at: 1700000000,
+    tags: [["p", recipientPk]],
+    content: nip44Encrypt(JSON.stringify(spoofSeal), nip44ConversationKey(eph, recipientPk)),
+  }, eph);
+  assert.equal(giftUnwrap({ event: spoofWrap, recipientNsec: recipient }), null);
 });

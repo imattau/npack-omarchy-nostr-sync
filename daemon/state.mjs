@@ -94,6 +94,12 @@ export function publicIdentity(identity, defaultPubkey) {
   };
 }
 
+export const DEFAULT_PUBLIC_RELAYS = [
+  "wss://nostr-01.yakihonne.com",
+  "wss://relay.ditto.pub",
+  "wss://relay.primal.net",
+];
+
 export function sanitizeRelayPort(value) {
   const port = Number(value);
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 7777;
@@ -110,10 +116,17 @@ export function defaultConfig() {
     defaultIdentity: identity.pubkey,
     relay: {
       mode: "auto",
+      networkMode: "home",
       port: 7777,
       url: "",
       remoteUrl: "",
       mirrors: [],
+      publicRelays: [...DEFAULT_PUBLIC_RELAYS],
+      allowRemoteAccess: true,
+      useGiftWrapOnPublic: true,
+      publicEndpoint: "",
+      stunServers: [],
+      ipEchoUrls: [],
       remoteBlossomUrl: "",
       offLanFallback: false,
       autoDiscover: true,
@@ -184,14 +197,27 @@ export function migrateConfig(input) {
   config.version = 1;
   config.deviceName = normalizeDeviceName(config.deviceName);
   config.relay = {
-    mode: "host", port: 7777, url: "", remoteUrl: "", remoteBlossomUrl: "", offLanFallback: false, autoDiscover: true,
+    mode: "host", networkMode: "home", port: 7777, url: "", remoteUrl: "", remoteBlossomUrl: "", offLanFallback: false, autoDiscover: true,
+    publicRelays: [...DEFAULT_PUBLIC_RELAYS], allowRemoteAccess: true, useGiftWrapOnPublic: true, publicEndpoint: "", stunServers: [], ipEchoUrls: [],
     // Off by default: a discovered relay is only joined automatically when
     // the user asks for it, and only if it advertises the same sync identity.
     autoConnect: false, relayName: "",
     ...(config.relay || {}),
   };
+  config.relay.networkMode = config.relay.networkMode === "remote" ? "remote" : "home";
   config.relay.autoConnect = config.relay.autoConnect === true;
   config.relay.offLanFallback = config.relay.offLanFallback === true;
+  config.relay.allowRemoteAccess = config.relay.allowRemoteAccess !== false;
+  config.relay.useGiftWrapOnPublic = config.relay.useGiftWrapOnPublic !== false;
+  config.relay.publicEndpoint = typeof config.relay.publicEndpoint === "string" ? config.relay.publicEndpoint.trim().slice(0, 300) : "";
+  config.relay.publicRelays = (Array.isArray(config.relay.publicRelays) ? config.relay.publicRelays : DEFAULT_PUBLIC_RELAYS)
+    .map((u) => String(u).trim().replace(/\/+$/, ""))
+    .filter((u) => /^wss?:\/\/[^\s'"`$\\;|&<>@]{1,280}$/.test(u))
+    .slice(0, 8);
+  config.relay.stunServers = (Array.isArray(config.relay.stunServers) ? config.relay.stunServers : [])
+    .map((s) => String(s).trim()).filter(Boolean).slice(0, 6);
+  config.relay.ipEchoUrls = (Array.isArray(config.relay.ipEchoUrls) ? config.relay.ipEchoUrls : [])
+    .map((u) => String(u).trim()).filter((u) => /^https?:\/\//i.test(u)).slice(0, 6);
   config.relay.mirrors = (Array.isArray(config.relay.mirrors) ? config.relay.mirrors : [])
     .map((u) => String(u).trim().replace(/\/+$/, "")).filter((u) => /^wss?:\/\/[^\s'"`$\\;|&<>@]{1,280}$/.test(u)).slice(0, 5);
   config.relay.remoteUrl = typeof config.relay.remoteUrl === "string" ? config.relay.remoteUrl.trim() : "";

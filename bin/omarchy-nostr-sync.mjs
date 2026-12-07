@@ -48,12 +48,24 @@ function commandFromArgv(argv) {
     if (action === "off-lan" || action === "offlan") {
       return { cmd: "relay.set", offLanFallback: rest[0] === "on" || rest[0] === "true" };
     }
+    if (action === "home") return { cmd: "relay.set", networkMode: "home" };
     if (action === "remote") {
+      if (!rest[0]) return { cmd: "relay.set", networkMode: "remote" };
       return {
         cmd: "relay.set",
+        networkMode: "remote",
         remoteUrl: rest[0] || "",
         ...(rest[1] ? { remoteBlossomUrl: rest[1] } : {}),
       };
+    }
+    if (action === "nat") {
+      if (rest[0] === "refresh") return { cmd: "relay.nat.refresh" };
+      return { cmd: "status" };
+    }
+    if (action === "public") {
+      const verb = rest[0] || "list";
+      if (verb === "add" || verb === "remove") return { cmd: "relay.public", action: verb, url: rest[1] || "" };
+      return { cmd: "relay.public" };
     }
     return { cmd: "status" };
   }

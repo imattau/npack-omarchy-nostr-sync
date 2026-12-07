@@ -23,6 +23,7 @@ Item {
   signal send(var payload)
   signal copy(string text)
   signal closed()
+  signal reopen()
 
   // ----------------------------------------------------------- status slices
   readonly property var relay: status && status.relay ? status.relay : ({})
@@ -43,6 +44,7 @@ Item {
   readonly property bool joining: relay.mode === "join"
   readonly property bool hosting: relay.hosting === true || relay.mode === "host"
   readonly property bool relayOff: relay.mode === "off"
+  readonly property bool isRemoteMode: (relay.networkMode || "home") === "remote"
   readonly property bool connected: relay.connected === true
   readonly property bool synced: sync.synced === true
   readonly property bool discoveryVisible: joining || autoMode
@@ -146,16 +148,20 @@ Item {
         : root.amber
 
   readonly property string relayStatusLabel: root.relayOff
-    ? "LAN Relay: Paused"
-    : root.hosting
-      ? (root.autoMode ? "LAN Relay: Auto-Host" : "LAN Relay: Hosting")
-      : root.connected
-        ? "LAN Relay: Joined"
-        : "LAN Relay: Searching"
+    ? "Relay: Paused"
+    : root.isRemoteMode
+      ? (root.relay.publicConnected ? "Remote: Gift-Wrapped Relays" : "Remote: Connecting Relays...")
+      : root.hosting
+        ? (root.autoMode ? "LAN Relay: Auto-Host" : "LAN Relay: Hosting")
+        : root.connected
+          ? "LAN Relay: Joined"
+          : "LAN Relay: Searching"
 
-  readonly property string relayAddress: root.hosting
-    ? (root.relay.lanUrl || "ws://127.0.0.1:" + (root.relay.port || 7777))
-    : (root.relay.url || "Discovering on LAN...")
+  readonly property string relayAddress: root.isRemoteMode
+    ? ((root.relay.publicRelays ? root.relay.publicRelays.length : 0) + " public relay(s)")
+    : root.hosting
+      ? (root.relay.lanUrl || "ws://127.0.0.1:" + (root.relay.port || 7777))
+      : (root.relay.url || "Discovering on LAN...")
 
   readonly property string viewTitle: root.view === "add"
     ? "Add Signer to Vault"
@@ -969,7 +975,7 @@ Item {
 
                   // Account Name, Device Handle, npub Pill
                   Column {
-                    width: Math.max(Style.space(180), parent.width - Style.space(390))
+                    width: Math.max(Style.space(180), parent.width - Style.space(430))
                     spacing: Style.space(3)
                     anchors.verticalCenter: parent.verticalCenter
 
@@ -1028,13 +1034,71 @@ Item {
 
                   // Right Metric Pills + Sync Now CTA
                   Column {
-                    width: Style.space(300)
+                    width: Style.space(340)
                     spacing: Style.space(6)
                     anchors.verticalCenter: parent.verticalCenter
 
                     Row {
                       anchors.right: parent.right
                       spacing: Style.space(6)
+
+                      // Home / Remote Laptop Switch
+                      Rectangle {
+                        height: Style.space(24)
+                        width: netModeRow.implicitWidth + Style.space(6)
+                        radius: Style.space(12)
+                        color: root.bgBase
+                        border.width: 1
+                        border.color: root.isRemoteMode ? root.violet : root.borderSubtle
+
+                        Row {
+                          id: netModeRow
+                          anchors.centerIn: parent
+                          spacing: Style.space(2)
+
+                          Rectangle {
+                            height: Style.space(18)
+                            width: homeSwitchTxt.implicitWidth + Style.space(10)
+                            radius: Style.space(9)
+                            color: !root.isRemoteMode ? Commons.Util.alpha(root.cyan, 0.22) : "transparent"
+                            PlainText {
+                              id: homeSwitchTxt
+                              anchors.centerIn: parent
+                              text: "Home"
+                              color: !root.isRemoteMode ? root.cyan : root.muted
+                              font.family: Style.font.family
+                              font.pixelSize: Style.font.caption - 1
+                              font.bold: !root.isRemoteMode
+                            }
+                            MouseArea {
+                              anchors.fill: parent
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: if (root.isRemoteMode) root.request("relay.set", { networkMode: "home" })
+                            }
+                          }
+
+                          Rectangle {
+                            height: Style.space(18)
+                            width: remoteSwitchTxt.implicitWidth + Style.space(10)
+                            radius: Style.space(9)
+                            color: root.isRemoteMode ? Commons.Util.alpha(root.violet, 0.25) : "transparent"
+                            PlainText {
+                              id: remoteSwitchTxt
+                              anchors.centerIn: parent
+                              text: "Remote"
+                              color: root.isRemoteMode ? root.violet : root.muted
+                              font.family: Style.font.family
+                              font.pixelSize: Style.font.caption - 1
+                              font.bold: root.isRemoteMode
+                            }
+                            MouseArea {
+                              anchors.fill: parent
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: if (!root.isRemoteMode) root.request("relay.set", { networkMode: "remote" })
+                            }
+                          }
+                        }
+                      }
 
                       // Signers Count Pill
                       Rectangle {

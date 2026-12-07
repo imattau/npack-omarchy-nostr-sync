@@ -35,8 +35,11 @@ import {
   verifyEvent,
   encodeNpub,
   encodeNsec,
+  createRumor,
+  giftWrap,
+  giftUnwrap,
 } from "./nostr.mjs";
-import { findIdentity, defaultIdentity, publicIdentity, newIdentity, writeJson, homeDir } from "./state.mjs";
+import { findIdentity, defaultIdentity, publicIdentity, newIdentity, writeJson, homeDir, DEFAULT_PUBLIC_RELAYS } from "./state.mjs";
 import { captureLook, applyLook, currentThemeSlug, currentFont, currentWallpaper } from "./look.mjs";
 import { normalizeAgent, agentFingerprint, readAgentSettings, mergeAgents, rewireAgentMcp } from "./agents.mjs";
 import {
@@ -84,8 +87,10 @@ const PLUGIN_VERSION = (() => {
 })();
 
 const EVENT_KIND = 30078;
+const GIFT_WRAP_KIND = 1059;
 const TAG_PREFIX = "omarchy-sync:1";
 const DOC_MAX = 120_000;
+const GIFT_WRAP_DOC_MAX = 44_000;
 /// A peer is shown online if its presence event is recent. Presence is
 /// published every 30 s, so this tolerates one missed interval.
 const PEER_ONLINE_MS = 95_000;
@@ -142,6 +147,10 @@ export class SyncEngine {
     this.folderDocsCache = new Map();
     this.onFolderChange = null; // set by the daemon: create the git repo, resync
     this.mirrors = new Map();
+    this.publicRelays = new Map();
+    this.seenWrapIds = new Set();
+    this.natStatus = null;
+    this.remoteEndpoints = new Map();
     this.clipboardApply = null; // set by the daemon: writes text to the local clipboard
     this.lastClipboard = "";
     this.outbox = new Outbox(paths?.outbox || "", { log: (m) => this.log(m) });
@@ -175,6 +184,10 @@ export class SyncEngine {
   relayUrl() {
     const relay = this.config.relay || {};
     if (relay.mode === "off" || relay.mode === "join-off") return "";
+    if (relay.networkMode === "remote") {
+      if (relay.remoteUrl && relay.offLanFallback) return String(relay.remoteUrl).trim().replace(/\/+$/, "");
+      return "";
+    }
     if (relay.mode === "host") return `ws://127.0.0.1:${relay.port}`;
     if (relay.mode === "auto") {
       if (this.autoRemoteUrl) return this.autoRemoteUrl;
@@ -225,7 +238,10 @@ export class SyncEngine {
   start() {
     if (this.running) return;
     this.running = true;
-    this.outbox.load().then(() => this.syncMirrors());
+    this.outbox.load().then(() => {
+      this.syncMirrors();
+      this.syncPublicRelays();
+    });
     this.connect();
     // Give the desktop a moment to settle before the first look capture.
     setTimeout(() => {
@@ -281,6 +297,8 @@ export class SyncEngine {
     this.peers.clear();
     for (const mirror of this.mirrors.values()) mirror.stop();
     this.mirrors.clear();
+    for (const pub of this.publicRelays.values()) pub.stop();
+    this.publicRelays.clear();
     if (this.ws) {
       try {
         this.ws.close(1000, "engine stopping");
@@ -458,6 +476,123 @@ export class SyncEngine {
     return [...this.mirrors.values()].map((m) => ({ ...m.status(), queued: this.outbox.count(m.url) }));
   }
 
+  publicRelayUrls() {
+    const relay = this.config.relay || {};
+    if (relay.mode === "off") return [];
+    if (relay.networkMode !== "remote" && !relay.allowRemoteAccess) return [];
+    const configured = Array.isArray(relay.publicRelays) && relay.publicRelays.length
+      ? relay.publicRelays
+      : DEFAULT_PUBLIC_RELAYS;
+    const urls = [];
+    const seen = new Set();
+    const add = (u) => {
+      const clean = String(u || "").trim().replace(/\/+$/, "");
+      if (!clean || seen.has(clean) || !isMirrorUrl(clean)) return;
+      seen.add(clean);
+      urls.push(clean);
+    };
+    for (const u of configured) add(u);
+    const space = this.space();
+    const nip65Relays = space ? this.config.nip65?.[space.pubkey]?.relays : null;
+    if (Array.isArray(nip65Relays)) {
+      for (const entry of nip65Relays) add(entry?.url);
+    }
+    return urls.slice(0, 8);
+  }
+
+  syncPublicRelays() {
+    const wanted = new Set(this.publicRelayUrls());
+    const primary = this.relayUrl();
+    for (const [url, pub] of this.publicRelays) {
+      if (!wanted.has(url) || url === primary) {
+        pub.stop();
+        this.publicRelays.delete(url);
+      }
+    }
+    if (!this.running) return;
+    for (const url of wanted) {
+      if (this.publicRelays.has(url) || url === primary) continue;
+      const client = new RelayMirror({
+        url,
+        filter: () => {
+          const s = this.space();
+          if (!s) return null;
+          return {
+            kinds: [GIFT_WRAP_KIND],
+            "#p": [s.pubkey, this.config.machine.pubkey],
+            since: Math.floor(Date.now() / 1000) - 172800 - 300,
+            limit: 1000,
+          };
+        },
+        onEvent: (event) => this.onEvent(event),
+        onEose: () => {
+          if (!this.running) return;
+          this.synced = true;
+          this.lastSyncAt = Date.now();
+          this.pushUnsyncedToPublic();
+          this.changed();
+        },
+        onAuth: (m, challenge) => {
+          const ev = this.authEvent(challenge, url);
+          if (!ev || m.answeredChallenge === challenge) return;
+          m.answeredChallenge = challenge;
+          m.sendRaw(["AUTH", ev]);
+          if ((m.authRetries = (m.authRetries || 0) + 1) <= 3) setTimeout(() => m.subscribe(), 300);
+        },
+        onConnected: (m) => {
+          const sent = this.outbox.drain(url, (event) => m.send(event));
+          if (sent) this.log(`delivered ${sent} queued gift-wrap(s) to ${url}`);
+          this.changed();
+        },
+        log: (m) => this.log(m),
+      });
+      this.publicRelays.set(url, client);
+      client.start();
+    }
+  }
+
+  pushUnsyncedToPublic() {
+    if (!this.running || this.publicRelays.size === 0) return;
+    for (const [docId, local] of this.localDocs()) {
+      const remote = this.remote.get(docId);
+      if (remote && remote.updatedAt >= local.updatedAt) continue;
+      this.publish(docId, local.payload, local.updatedAt);
+    }
+    this.publishEndpoint();
+  }
+
+  publicRelayStatus() {
+    return [...this.publicRelays.values()].map((m) => ({ ...m.status(), queued: this.outbox.count(m.url) }));
+  }
+
+  setNatStatus(natStatus) {
+    this.natStatus = natStatus || null;
+    if (this.running && this.config.relay?.networkMode === "home" && this.config.relay?.allowRemoteAccess && natStatus?.reachableUrl) {
+      this.publishEndpoint();
+    }
+    this.changed();
+  }
+
+  publishEndpoint() {
+    const relay = this.config.relay || {};
+    if (relay.networkMode !== "home" || !relay.allowRemoteAccess) return false;
+    const wsUrl = relay.publicEndpoint || this.natStatus?.reachableUrl || "";
+    if (!wsUrl) return false;
+    const blossomUrl = wsUrl.replace(/^ws(s?):\/\//i, "http$1://");
+    return this.publish(
+      `endpoint:${this.config.machine.pubkey}`,
+      {
+        wsUrl,
+        blossomUrl,
+        externalIp: this.natStatus?.externalIp || "",
+        externalPort: this.natStatus?.externalPort || 0,
+        natMethod: this.natStatus?.method || "manual",
+        updatedAt: Date.now(),
+      },
+      Date.now(),
+    );
+  }
+
   connect() {
     if (!this.running || this.ws || this.connecting) return;
     const url = this.relayUrl();
@@ -624,10 +759,35 @@ export class SyncEngine {
   }
 
   onEvent(event) {
-    if (!event || event.kind !== EVENT_KIND || !verifyEvent(event)) return;
-    if (tagValue(event, "d").startsWith(PAIR_PREFIX)) { this.handlePairWrap(event); return; }
+    if (!event || !verifyEvent(event)) return;
     const space = this.space();
     if (!space) return;
+
+    if (event.kind === GIFT_WRAP_KIND) {
+      if (this.seenWrapIds.has(event.id)) return;
+      if (this.seenWrapIds.size > 5000) this.seenWrapIds.clear();
+      this.seenWrapIds.add(event.id);
+      const unwrapped = giftUnwrap({ event, recipientNsec: space.nsec })
+        || giftUnwrap({ event, recipientNsec: this.config.machine.nsec });
+      if (!unwrapped || unwrapped.senderPubkey === this.config.machine.pubkey) return;
+      const { rumor, senderPubkey } = unwrapped;
+      if (rumor.kind !== EVENT_KIND) return;
+      const d = tagValue(rumor, "d");
+      if (!d.startsWith(TAG_PREFIX + ":")) return;
+      const docId = d.slice(TAG_PREFIX.length + 1);
+      if (!docId || docId.length > 120) return;
+      let envelope;
+      try {
+        envelope = JSON.parse(rumor.content);
+      } catch {
+        return;
+      }
+      this.processEnvelope(docId, envelope, senderPubkey, event);
+      return;
+    }
+
+    if (event.kind !== EVENT_KIND) return;
+    if (tagValue(event, "d").startsWith(PAIR_PREFIX)) { this.handlePairWrap(event); return; }
     const d = tagValue(event, "d");
     if (!d.startsWith(TAG_PREFIX + ":")) return;
     const docId = d.slice(TAG_PREFIX.length + 1);
@@ -642,6 +802,10 @@ export class SyncEngine {
       this.setError(`could not decrypt ${docId}: ${String(error.message || error).slice(0, 160)}`);
       return;
     }
+    this.processEnvelope(docId, envelope, event.pubkey, event);
+  }
+
+  processEnvelope(docId, envelope, senderPubkey, event) {
     if (!envelope || envelope.v !== 1 || envelope.docId !== docId) return;
     const updatedAt = Number(envelope.updatedAt);
     if (!Number.isFinite(updatedAt) || updatedAt <= 0) return;
@@ -651,8 +815,8 @@ export class SyncEngine {
     const presenceAt = docId.startsWith("presence:")
       ? Math.min(Date.now(), Number(envelope.payload && envelope.payload.at) || updatedAt)
       : Date.now();
-    this.notePeer(event.pubkey, envelope.device, presenceAt);
-    this.autoPair(event.pubkey, envelope.device);
+    this.notePeer(senderPubkey, envelope.device, presenceAt);
+    this.autoPair(senderPubkey, envelope.device);
 
     const previous = this.remote.get(docId);
     if (previous && previous.updatedAt >= updatedAt) return;
@@ -667,7 +831,7 @@ export class SyncEngine {
     }
 
     try {
-      this.applyRemote(docId, envelope.payload, updatedAt, event.pubkey, envelope.device);
+      this.applyRemote(docId, envelope.payload, updatedAt, senderPubkey, envelope.device);
     } catch (error) {
       this.setError(`apply ${docId}: ${String(error.message || error).slice(0, 200)}`);
     }
@@ -715,6 +879,13 @@ export class SyncEngine {
     let needsSave = false;
     // Fold the sender's timestamp into our clock so our next write orders after it.
     if (!this.clock.observe(updatedAt)) this.log(`ignoring clock of ${device || "a desktop"}: ${docId} is dated far in the future`);
+    if (docId.startsWith("endpoint:")) {
+      if (payload && typeof payload === "object" && typeof payload.wsUrl === "string") {
+        this.remoteEndpoints.set(author, { ...payload, device, updatedAt });
+        this.changed();
+      }
+      return;
+    }
     if (docId.startsWith("identity:")) {
       const pubkey = docId.slice("identity:".length);
       const identity = findIdentity(this.config, pubkey);
@@ -1161,47 +1332,81 @@ export class SyncEngine {
   publish(docId, payload, updatedAt) {
     const space = this.space();
     const anyMirror = [...this.mirrors.values()].some((m) => m.connected) || this.mirrors.size > 0;
-    if (!space || (!(this.ws && this.connected) && !anyMirror)) return false;
+    const anyPublic = [...this.publicRelays.values()].some((m) => m.connected) || this.publicRelays.size > 0;
+    if (!space || (!(this.ws && this.connected) && !anyMirror && !anyPublic)) return false;
     const category = categoryFor(docId);
     if (category !== "presence" && !this.config.sync[category]) return false;
     const envelope = { v: 1, docId, updatedAt, device: this.config.deviceName, payload };
-    let content;
-    try {
-      const conversation = nip44ConversationKey(this.config.machine.nsec, space.pubkey);
-      const plaintext = JSON.stringify(envelope);
-      if (plaintext.length > DOC_MAX) {
-        this.setError(`${docId} is too large to sync`);
-        return false;
-      }
-      content = nip44Encrypt(plaintext, conversation);
-    } catch (error) {
-      this.setError(`encrypt ${docId}: ${String(error.message || error).slice(0, 200)}`);
+    const plaintext = JSON.stringify(envelope);
+    if (plaintext.length > DOC_MAX) {
+      this.setError(`${docId} is too large to sync`);
       return false;
     }
-    const event = finalizeEvent(
-      {
-        kind: EVENT_KIND,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [
-          ["d", `${TAG_PREFIX}:${docId}`],
-          ["p", space.pubkey],
-          ["client", "omarchy-nostr-sync"],
-        ],
-        content,
-      },
-      this.config.machine.nsec,
-    );
+
     let delivered = false;
-    if (this.ws && this.connected) {
-      this.ws.send(JSON.stringify(["EVENT", event]));
-      delivered = true;
+    let event = null;
+    if ((this.ws && this.connected) || anyMirror) {
+      let content;
+      try {
+        const conversation = nip44ConversationKey(this.config.machine.nsec, space.pubkey);
+        content = nip44Encrypt(plaintext, conversation);
+      } catch (error) {
+        this.setError(`encrypt ${docId}: ${String(error.message || error).slice(0, 200)}`);
+        return false;
+      }
+      event = finalizeEvent(
+        {
+          kind: EVENT_KIND,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [
+            ["d", `${TAG_PREFIX}:${docId}`],
+            ["p", space.pubkey],
+            ["client", "omarchy-nostr-sync"],
+          ],
+          content,
+        },
+        this.config.machine.nsec,
+      );
+      if (this.ws && this.connected) {
+        this.ws.send(JSON.stringify(["EVENT", event]));
+        delivered = true;
+      }
+      for (const [url, mirror] of this.mirrors) {
+        if (mirror.send(event)) delivered = true;
+        else this.outbox.add(url, docId, event); // sent on reconnect, newest per document only
+      }
     }
-    for (const [url, mirror] of this.mirrors) {
-      if (mirror.send(event)) delivered = true;
-      else this.outbox.add(url, docId, event); // sent on reconnect, newest per document only
+
+    if (anyPublic && this.config.relay?.useGiftWrapOnPublic !== false) {
+      const rumor = createRumor({
+        pubkey: this.config.machine.pubkey,
+        kind: EVENT_KIND,
+        tags: [["d", `${TAG_PREFIX}:${docId}`]],
+        content: plaintext,
+      });
+      if (JSON.stringify(rumor).length <= GIFT_WRAP_DOC_MAX) {
+        try {
+          const wrap = giftWrap({
+            senderNsec: this.config.machine.nsec,
+            recipientPubkey: space.pubkey,
+            rumor,
+          });
+          this.seenWrapIds.add(wrap.id);
+          for (const [url, pub] of this.publicRelays) {
+            if (pub.send(wrap)) delivered = true;
+            else this.outbox.add(url, docId, wrap);
+          }
+          if (!event) event = wrap;
+        } catch (error) {
+          this.log(`giftwrap ${docId}: ${error.message}`);
+        }
+      } else {
+        this.log(`skipping public gift-wrap for oversized ${docId}`);
+      }
     }
+
     this.remote.set(docId, { updatedAt, event, payload });
-    return delivered || this.mirrors.size > 0;
+    return delivered || this.mirrors.size > 0 || this.publicRelays.size > 0;
   }
 
   publishNow(docId, payload, updatedAt) {
@@ -1293,11 +1498,52 @@ export class SyncEngine {
     return { ok: true, changed: true };
   }
 
-  setRelay({ mode, url, port, autoDiscover, autoConnect, remoteUrl, remoteBlossomUrl, offLanFallback } = {}) {
+  setRelay({ mode, networkMode, url, port, autoDiscover, autoConnect, remoteUrl, remoteBlossomUrl, offLanFallback, allowRemoteAccess, publicRelays, publicEndpoint, useGiftWrapOnPublic, stunServers, ipEchoUrls } = {}) {
     const relay = this.config.relay;
     let changed = false;
+    let publicChanged = false;
     if (mode && ["auto", "host", "join", "off"].includes(mode) && mode !== relay.mode) {
       relay.mode = mode;
+      changed = true;
+    }
+    if (networkMode && ["home", "remote"].includes(networkMode) && networkMode !== relay.networkMode) {
+      relay.networkMode = networkMode;
+      changed = true;
+      publicChanged = true;
+    }
+    if (typeof allowRemoteAccess === "boolean" && allowRemoteAccess !== relay.allowRemoteAccess) {
+      relay.allowRemoteAccess = allowRemoteAccess;
+      changed = true;
+      publicChanged = true;
+    }
+    if (typeof useGiftWrapOnPublic === "boolean" && useGiftWrapOnPublic !== relay.useGiftWrapOnPublic) {
+      relay.useGiftWrapOnPublic = useGiftWrapOnPublic;
+      changed = true;
+    }
+    if (typeof publicEndpoint === "string" && publicEndpoint.trim() !== relay.publicEndpoint) {
+      const next = publicEndpoint.trim().slice(0, 300);
+      if (!next || /^wss?:\/\//i.test(next)) {
+        relay.publicEndpoint = next;
+        changed = true;
+      }
+    }
+    if (Array.isArray(publicRelays)) {
+      const next = publicRelays
+        .map((u) => String(u).trim().replace(/\/+$/, ""))
+        .filter((u) => isMirrorUrl(u))
+        .slice(0, 8);
+      if (JSON.stringify(next) !== JSON.stringify(relay.publicRelays || [])) {
+        relay.publicRelays = next;
+        changed = true;
+        publicChanged = true;
+      }
+    }
+    if (Array.isArray(stunServers)) {
+      relay.stunServers = stunServers.map((s) => String(s).trim()).filter(Boolean).slice(0, 6);
+      changed = true;
+    }
+    if (Array.isArray(ipEchoUrls)) {
+      relay.ipEchoUrls = ipEchoUrls.map((u) => String(u).trim()).filter((u) => /^https?:\/\//i.test(u)).slice(0, 6);
       changed = true;
     }
     if (typeof url === "string" && url.trim() !== relay.url) {
@@ -1340,6 +1586,7 @@ export class SyncEngine {
     }
     if (changed) {
       this.persist();
+      if (publicChanged) this.syncPublicRelays();
       this.changed();
     }
     // Turning auto-connect off leaves a discovered connection running; drop
@@ -1369,6 +1616,11 @@ export class SyncEngine {
     const currentUrl = this.relayUrl();
     if (relay.offLanFallback && relay.remoteUrl && currentUrl === relay.remoteUrl.replace(/\/+$/, "") && relay.remoteBlossomUrl) {
       return relay.remoteBlossomUrl.trim().replace(/\/+$/, "");
+    }
+    if (!currentUrl && relay.networkMode === "remote") {
+      if (relay.remoteBlossomUrl) return relay.remoteBlossomUrl.trim().replace(/\/+$/, "");
+      const latestEndpoint = [...this.remoteEndpoints.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+      if (latestEndpoint?.blossomUrl) return String(latestEndpoint.blossomUrl).trim().replace(/\/+$/, "");
     }
     return deriveBlossomUrl(currentUrl);
   }
@@ -2729,9 +2981,19 @@ export class SyncEngine {
       identities: this.config.identities.map((identity) => publicIdentity(identity, this.config.defaultIdentity)),
       relay: {
         mode: this.config.relay.mode,
+        networkMode: this.config.relay.networkMode || "home",
+        allowRemoteAccess: this.config.relay.allowRemoteAccess !== false,
+        useGiftWrapOnPublic: this.config.relay.useGiftWrapOnPublic !== false,
+        publicRelays: this.publicRelayUrls(),
+        configuredPublicRelays: this.config.relay.publicRelays || [],
+        publicRelayStatus: this.publicRelayStatus(),
+        publicConnected: [...this.publicRelays.values()].some((m) => m.connected),
+        publicEndpoint: this.config.relay.publicEndpoint || "",
+        nat: this.natStatus,
+        remoteEndpoints: [...this.remoteEndpoints.entries()].map(([pubkey, ep]) => ({ pubkey, ...ep })),
         url: this.relayUrl(),
-        hosting: this.config.relay.mode === "host" || (this.config.relay.mode === "auto" && this.autoHosting),
-        connected: this.connected,
+        hosting: this.config.relay.networkMode !== "remote" && (this.config.relay.mode === "host" || (this.config.relay.mode === "auto" && this.autoHosting)),
+        connected: this.connected || [...this.publicRelays.values()].some((m) => m.connected),
         synced: this.synced,
         port: this.config.relay.port,
         autoConnect: this.config.relay.autoConnect === true,
@@ -2854,6 +3116,7 @@ function categoryFor(docId) {
   if (docId.startsWith("ai-config:") || docId.startsWith("ai-skill:")) return "aiConfigs";
   if (docId.startsWith("store:")) return "store";
   if (docId.startsWith("presence:")) return "presence";
+  if (docId.startsWith("endpoint:")) return "presence";
   if (docId.startsWith("session:")) return "session";
   if (docId.startsWith("folder:")) return "folders";
   if (docId.startsWith("inventory:")) return "inventory";

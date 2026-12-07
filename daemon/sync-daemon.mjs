@@ -50,6 +50,7 @@ import { captureLook, applyLook, applyBarLayoutPayload } from "./look.mjs";
 import { Grasp } from "./grasp.mjs";
 import { FolderSync } from "./foldersync.mjs";
 import { folderRepoUrl } from "./folders.mjs";
+import { NatManager } from "./nat.mjs";
 
 const paths = dataPaths();
 const SOCKET = process.env.OMARCHY_SYNC_SOCKET || socketPath();
@@ -58,6 +59,7 @@ const clients = new Set();
 
 let config = null;
 let engine = null;
+let natManager = null;
 let discovery = null;
 let relay = null;
 let blossom = null;
@@ -587,15 +589,41 @@ async function stopRelay() {
 
 async function applyRelayMode() {
   const mode = config.relay.mode;
+  const isRemote = config.relay.networkMode === "remote";
 
   if (mode === "off") {
     await stopRelay();
     discovery.stopBrowsing();
+    if (natManager) await natManager.stop();
     relayError = "";
     engine.setAutoRole("", false);
     engine.stop();
     engine.changed();
     return;
+  }
+
+  if (isRemote) {
+    await stopRelay();
+    discovery.stopBrowsing();
+    discovery.stopPublish();
+    if (natManager) await natManager.stop();
+    relayError = "";
+    engine.setAutoRole("", false);
+    if (!engine.running) engine.start();
+    else engine.syncPublicRelays();
+    engine.changed();
+    return;
+  }
+
+  if (natManager) {
+    natManager.configure({
+      port: config.relay.port,
+      publicEndpoint: config.relay.publicEndpoint,
+      ...(config.relay.stunServers?.length ? { stunServers: config.relay.stunServers } : {}),
+      ...(config.relay.ipEchoUrls?.length ? { ipEchoUrls: config.relay.ipEchoUrls } : {}),
+    });
+    if (config.relay.allowRemoteAccess) natManager.start();
+    else await natManager.stop();
   }
 
   if (mode === "host") {
@@ -719,6 +747,7 @@ async function handleCommand(command) {
         deadRemotes.clear();
         const result = engine.setRelay({
           mode: command.mode,
+          networkMode: command.networkMode,
           url: command.url,
           port: command.port,
           autoDiscover: command.autoDiscover,
@@ -726,9 +755,46 @@ async function handleCommand(command) {
           remoteUrl: command.remoteUrl,
           remoteBlossomUrl: command.remoteBlossomUrl,
           offLanFallback: command.offLanFallback,
+          allowRemoteAccess: command.allowRemoteAccess,
+          publicRelays: command.publicRelays,
+          publicEndpoint: command.publicEndpoint,
+          useGiftWrapOnPublic: command.useGiftWrapOnPublic,
+          stunServers: command.stunServers,
+          ipEchoUrls: command.ipEchoUrls,
         });
         if (result.restartRelay) await applyRelayMode();
         return { id, ...result, data: statusSnapshot() };
+      }
+      case "relay.nat.refresh": {
+        if (!natManager) return { id, ok: false, error: "NAT manager unavailable." };
+        natManager.configure({
+          port: config.relay.port,
+          publicEndpoint: config.relay.publicEndpoint,
+          ...(config.relay.stunServers?.length ? { stunServers: config.relay.stunServers } : {}),
+          ...(config.relay.ipEchoUrls?.length ? { ipEchoUrls: config.relay.ipEchoUrls } : {}),
+        });
+        const nat = await natManager.refresh();
+        engine.setNatStatus(nat);
+        broadcastStatus();
+        return { id, ok: true, data: { nat } };
+      }
+      case "relay.public": {
+        const url = String(command.url || "").trim().replace(/\/+$/, "");
+        if (command.action === "add" || command.action === "remove") {
+          if (!isMirrorUrl(url)) return { id, ok: false, error: "Use a ws:// or wss:// relay URL." };
+          const set = new Set(config.relay.publicRelays || []);
+          if (command.action === "add") {
+            if (set.size >= 8) return { id, ok: false, error: "At most 8 public relays." };
+            set.add(url);
+          } else {
+            set.delete(url);
+          }
+          config.relay.publicRelays = [...set];
+          saveConfig(config);
+          engine.syncPublicRelays();
+          broadcastStatus();
+        }
+        return { id, ok: true, data: { publicRelays: engine.publicRelayStatus() } };
       }
       case "relay.discover": {
         deadRemotes.clear();
@@ -1567,6 +1633,7 @@ async function shutdown() {
   if (clipboardWatcher) clipboardWatcher.stop();
   if (engine) engine.stop();
   if (lockWatcher) lockWatcher.stop();
+  if (natManager) await natManager.stop();
   if (sleepWatcher) sleepWatcher.stop();
   for (const socket of clients) socket.destroy();
   if (control) {
@@ -1633,6 +1700,23 @@ async function main() {
     saveConfig(config);
   }
   log(`starting for ${config.deviceName}, ${config.identities.length} identities, relay ${config.relay.mode}`);
+
+  const envStun = process.env.OMARCHY_SYNC_STUN ? process.env.OMARCHY_SYNC_STUN.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  const envIpEcho = process.env.OMARCHY_SYNC_IP_ECHO ? process.env.OMARCHY_SYNC_IP_ECHO.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  const noRouterNat = process.env.OMARCHY_SYNC_NO_ROUTER_NAT === "1";
+  natManager = new NatManager({
+    port: config.relay.port,
+    publicEndpoint: config.relay.publicEndpoint,
+    enableUpnp: !noRouterNat,
+    enableNatPmp: !noRouterNat,
+    ...(envStun.length ? { stunServers: envStun } : config.relay.stunServers?.length ? { stunServers: config.relay.stunServers } : {}),
+    ...(envIpEcho.length ? { ipEchoUrls: envIpEcho } : config.relay.ipEchoUrls?.length ? { ipEchoUrls: config.relay.ipEchoUrls } : {}),
+    log,
+    onChange: (nat) => {
+      if (engine) engine.setNatStatus(nat);
+      broadcastStatus();
+    },
+  });
 
   relay = new Relay({
     standardFrames: config.relay.standardFrames === true,
