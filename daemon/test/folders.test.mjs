@@ -239,3 +239,39 @@ test("mergePeer auto-commits dirty local changes instead of blocking sync", asyn
   assert.equal(readFileSync(join(left, "peer.txt"), "utf8"), "from-right\n");
   assert.equal(readFileSync(join(left, "local.txt"), "utf8"), "dirty-local\n");
 });
+
+test("autoCommitWorktree uses AI commit message when aiCommits=true and mergePeerWithAi resolves conflicts", async () => {
+  const { autoCommitWorktree, mergePeerWithAi } = await import("../folders.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "folders-ai-"));
+  const left = join(dir, "left");
+  const right = join(dir, "right");
+  await ensureGitRepo(left, { deviceName: "Left" });
+  writeFileSync(join(left, "shared.txt"), "line1\n");
+  await git(left, ["add", "-A"]);
+  await git(left, ["commit", "-m", "base"]);
+
+  await git(dir, ["clone", left, right]);
+  await ensureGitRepo(right, { deviceName: "Right" });
+
+  writeFileSync(join(right, "shared.txt"), "line1-right\n");
+  await git(right, ["add", "-A"]);
+  await git(right, ["commit", "-m", "right edit"]);
+
+  writeFileSync(join(left, "shared.txt"), "line1-left\n");
+  const commitRes = await autoCommitWorktree(left, {
+    deviceName: "Left",
+    aiCommits: true,
+    aiCommitFn: async () => ({ ok: true, message: "feat: update shared.txt locally", agent: "claude" }),
+  });
+  assert.equal(commitRes.committed, true);
+  assert.equal(commitRes.message, "feat: update shared.txt locally");
+
+  await git(left, ["fetch", right, "HEAD:refs/remotes/nostr-sync/peer-right"]);
+  const merged = await mergePeerWithAi(left, "peer-right", {
+    deviceName: "Left",
+    aiResolveFn: async () => ({ ok: true, content: "line1-left\nline1-right\n", agent: "claude" }),
+  });
+  assert.equal(merged.ok, true);
+  assert.deepEqual(merged.aiResolved, ["shared.txt"]);
+  assert.equal(readFileSync(join(left, "shared.txt"), "utf8"), "line1-left\nline1-right\n");
+});

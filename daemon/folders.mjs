@@ -16,6 +16,7 @@ import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
 import { homedir } from "node:os";
 import { buildNip98Header } from "./blossom.mjs";
+import { aiCommitMessage, aiResolveGitFile } from "./aiconflict.mjs";
 
 export const FOLDER_VERSION = 1;
 export const FOLDER_MODES = ["two-way", "push", "pull"];
@@ -345,7 +346,7 @@ export async function untrackedCollisions(repoPath, ref) {
   return untracked.filter((path) => peer.has(path)).slice(0, 50);
 }
 
-export async function autoCommitWorktree(repoPath, { deviceName = "Desktop", timeout = 120000 } = {}) {
+export async function autoCommitWorktree(repoPath, { deviceName = "Desktop", timeout = 120000, aiCommits = false, agent = "default", aiCommitFn = aiCommitMessage } = {}) {
   const status = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=normal"])).trim();
   if (!status) return { ok: true, committed: false };
   await git(repoPath, ["add", "-A", "--ignore-errors"], { timeout });
@@ -353,12 +354,67 @@ export async function autoCommitWorktree(repoPath, { deviceName = "Desktop", tim
   if (!staged) return { ok: true, committed: false };
   const name = (await gitOrEmpty(repoPath, ["config", "--get", "user.name"])).trim() || String(deviceName || "Omarchy").slice(0, 60);
   const email = (await gitOrEmpty(repoPath, ["config", "--get", "user.email"])).trim() || "nostr-sync@localhost";
+  let message = `nostr-sync: auto-commit (${name})`;
+  if (aiCommits) {
+    const files = (await gitOrEmpty(repoPath, ["diff", "--cached", "--name-only"])).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const diff = await gitOrEmpty(repoPath, ["diff", "--cached", "--unified=2"]);
+    const aiRes = await aiCommitFn({ diff, files, deviceName: name, choice: agent }).catch(() => null);
+    if (aiRes?.ok && aiRes.message) message = aiRes.message;
+  }
   await git(
     repoPath,
-    ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "commit", "-m", `nostr-sync: auto-commit (${name})`, "--no-verify", "--no-gpg-sign"],
+    ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "commit", "-m", message, "--no-verify", "--no-gpg-sign"],
     { timeout },
   );
-  return { ok: true, committed: true };
+  return { ok: true, committed: true, message };
+}
+
+export async function mergePeerWithAi(repoPath, remoteRef, { agent = "default", timeout = 120000, autoCommit = true, aiCommits = false, deviceName = "Desktop", aiResolveFn = aiResolveGitFile } = {}) {
+  const ref = `refs/remotes/nostr-sync/${remoteRef}`;
+  const head = (await gitOrEmpty(repoPath, ["rev-parse", "--verify", "HEAD"])).trim();
+  if (!head) return mergePeer(repoPath, remoteRef, { timeout, autoCommit, deviceName });
+
+  let dirty = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=no"])).trim();
+  let collisions = await untrackedCollisions(repoPath, ref);
+  if (autoCommit && (dirty || collisions.length)) {
+    await autoCommitWorktree(repoPath, { deviceName, timeout, aiCommits, agent });
+    dirty = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=no"])).trim();
+    collisions = await untrackedCollisions(repoPath, ref);
+  }
+  if (dirty) return { ok: false, dirty: true, files: [] };
+  if (collisions.length) return { ok: false, untracked: collisions, files: collisions };
+
+  const alreadyMerged = await new Promise((resolve) => {
+    execFile("git", ["-C", repoPath, "merge-base", "--is-ancestor", ref, "HEAD"], { env: gitEnv() }, (error) => resolve(!error));
+  });
+  if (alreadyMerged) return { ok: true, already: true, files: [] };
+
+  const name = (await gitOrEmpty(repoPath, ["config", "--get", "user.name"])).trim() || String(deviceName || "Omarchy").slice(0, 60);
+  const email = (await gitOrEmpty(repoPath, ["config", "--get", "user.email"])).trim() || "nostr-sync@localhost";
+  try {
+    await git(repoPath, ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "merge", "--no-edit", "--no-ff", "--allow-unrelated-histories", ref], { timeout });
+    return { ok: true, files: [] };
+  } catch {
+    const files = (await gitOrEmpty(repoPath, ["diff", "--name-only", "--diff-filter=U"])).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!files.length) {
+      await git(repoPath, ["merge", "--abort"]).catch(() => {});
+      return { ok: false, conflicts: [], files: [], error: "Merge failed." };
+    }
+    for (const file of files) {
+      const base = await gitOrEmpty(repoPath, ["show", `:1:${file}`]);
+      const local = await gitOrEmpty(repoPath, ["show", `:2:${file}`]);
+      const incoming = await gitOrEmpty(repoPath, ["show", `:3:${file}`]);
+      const res = await aiResolveFn({ path: file, base, local, incoming, choice: agent }).catch((e) => ({ ok: false, reason: e.message }));
+      if (!res?.ok || typeof res.content !== "string") {
+        await git(repoPath, ["merge", "--abort"]).catch(() => {});
+        return { ok: false, conflicts: files, files, error: res?.reason || `AI could not resolve ${file}` };
+      }
+      await writeFile(join(repoPath, file), res.content, "utf8");
+      await git(repoPath, ["add", file], { timeout });
+    }
+    await git(repoPath, ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "commit", "--no-edit", "--no-verify", "--no-gpg-sign"], { timeout });
+    return { ok: true, aiResolved: files, files: [] };
+  }
 }
 
 export async function mergePeer(repoPath, remoteRef, { strategy = "", timeout = 120000, autoCommit = true, deviceName = "Desktop" } = {}) {

@@ -240,8 +240,9 @@ export function migrateConfig(input) {
   if (!Array.isArray(config.dotfiles.extra)) config.dotfiles.extra = [];
   if (!config.dotfiles.conflicts || typeof config.dotfiles.conflicts !== "object") config.dotfiles.conflicts = {};
   // AI help with merge conflicts is opt-in: it sends the file to the agent's provider.
-  config.conflicts = { ai: "off", agent: "default", ...(config.conflicts || {}) };
+  config.conflicts = { ai: "off", aiCommits: false, agent: "default", ...(config.conflicts || {}) };
   if (!["off", "ask", "auto"].includes(config.conflicts.ai)) config.conflicts.ai = "off";
+  config.conflicts.aiCommits = config.conflicts.aiCommits === true;
   config.conflicts.agent = ["default", "claude", "codex", "opencode"].includes(config.conflicts.agent) ? config.conflicts.agent : "default";
   config.inventory = { devices: {}, ...(config.inventory || {}) };
   if (!config.inventory.devices || typeof config.inventory.devices !== "object") config.inventory.devices = {};

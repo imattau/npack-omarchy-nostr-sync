@@ -123,7 +123,25 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
       }
 
-      Item { width: Math.max(0, parent.width - Style.space(240)); height: 1 }
+      Item { width: Math.max(0, parent.width - Style.space(520)); height: 1 }
+
+      Button {
+        text: "AI Commits: " + (root.status && root.status.conflictAiCommits ? "ON" : "OFF")
+        bordered: true
+        foreground: root.status && root.status.conflictAiCommits ? root.emerald : root.muted
+        onClicked: root.request("dotfiles.ai", { aiCommits: !(root.status && root.status.conflictAiCommits) })
+      }
+
+      Button {
+        readonly property string aiMode: (root.status && root.status.conflictAi) || "off"
+        text: "AI Conflicts: " + (aiMode === "auto" ? "Auto" : aiMode === "ask" ? "Ask" : "Off")
+        bordered: true
+        foreground: aiMode === "auto" ? root.violet : aiMode === "ask" ? root.cyan : root.muted
+        onClicked: {
+          var next = aiMode === "off" ? "ask" : aiMode === "ask" ? "auto" : "off"
+          root.request("dotfiles.ai", { mode: next })
+        }
+      }
 
       Button {
         text: "Sync all"
@@ -438,6 +456,11 @@ Rectangle {
                     text: "Use theirs"
                     bordered: true
                     onClicked: root.request("folder.resolve", { folderId: card.folderId, action: "theirs", ref: modelData.ref })
+                  }
+                  Button {
+                    text: "Resolve with AI"
+                    bordered: true
+                    onClicked: root.request("folder.resolve", { folderId: card.folderId, action: "ai", ref: modelData.ref })
                   }
                   Button {
                     text: "Try again"

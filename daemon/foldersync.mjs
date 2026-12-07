@@ -15,6 +15,7 @@ import {
   clearExcludes,
   listPeerRefs,
   mergePeer,
+  mergePeerWithAi,
   openFolder,
   peerLabel,
   pushSnapshot,
@@ -231,8 +232,10 @@ export class FolderSync {
       if (!secret) throw new Error("The sync identity has no secret key on this desktop.");
 
       const autoCommit = folder.autoCommit !== false;
+      const aiCommits = this.config.conflicts?.aiCommits === true;
+      const agent = this.config.conflicts?.agent || "default";
       if (autoCommit) {
-        await autoCommitWorktree(target.path, { deviceName: this.config.deviceName });
+        await autoCommitWorktree(target.path, { deviceName: this.config.deviceName, aiCommits, agent });
       }
       let pushed = false;
       let snapshot = null;
@@ -282,10 +285,19 @@ export class FolderSync {
         for (const ref of await listPeerRefs(target.path, own)) {
           const tip = await this.peekTip(target.path, `refs/remotes/nostr-sync/${ref}`);
           if (skipped[ref] && skipped[ref] === tip) continue;
-          const result = await mergePeer(target.path, ref, {
+          let result = await mergePeer(target.path, ref, {
             autoCommit: folder.autoCommit !== false,
             deviceName: this.config.deviceName,
           });
+          if (!result.ok && result.conflicts && result.conflicts.length && this.config.conflicts?.ai === "auto") {
+            const aiResult = await mergePeerWithAi(target.path, ref, {
+              agent: this.config.conflicts?.agent || "default",
+              autoCommit: folder.autoCommit !== false,
+              aiCommits: this.config.conflicts?.aiCommits === true,
+              deviceName: this.config.deviceName,
+            });
+            if (aiResult.ok) result = aiResult;
+          }
           if (result.ok) {
             merged += result.already ? 0 : 1;
             delete skipped[ref];
@@ -388,15 +400,22 @@ export class FolderSync {
         return { ok: true };
       });
     }
-    if (action === "theirs" || action === "ours") {
+    if (action === "ai" || action === "theirs" || action === "ours") {
       return this.withLock(async () => {
         const target = this.target(folder);
         if (!target) return { ok: false, error: "Folder path is outside the home directory." };
-        const result = await mergePeer(target.path, conflict.ref, {
-          strategy: action === "ours" ? "ours" : "theirs",
-          autoCommit: folder.autoCommit !== false,
-          deviceName: this.config.deviceName,
-        });
+        const result = action === "ai"
+          ? await mergePeerWithAi(target.path, conflict.ref, {
+            agent: this.config.conflicts?.agent || "default",
+            autoCommit: folder.autoCommit !== false,
+            aiCommits: this.config.conflicts?.aiCommits === true,
+            deviceName: this.config.deviceName,
+          })
+          : await mergePeer(target.path, conflict.ref, {
+            strategy: action === "ours" ? "ours" : "theirs",
+            autoCommit: folder.autoCommit !== false,
+            deviceName: this.config.deviceName,
+          });
         if (!result.ok) {
           const reason = result.untracked && result.untracked.length
             ? `Untracked files block the merge: ${result.untracked.slice(0, 4).join(", ")}`

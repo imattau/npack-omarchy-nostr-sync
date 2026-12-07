@@ -449,6 +449,8 @@ function statusSnapshot() {
   }));
   snapshot.conflicts = Object.entries(config.dotfiles?.conflicts || {}).map(([cid, c]) => ({ id: cid, from: c.from, hasProposal: !!c.proposal }));
   snapshot.conflictAi = config.conflicts?.ai || "off";
+  snapshot.conflictAiCommits = config.conflicts?.aiCommits === true;
+  snapshot.conflictAgent = config.conflicts?.agent || "default";
   snapshot.clipboard = config.clipboard;
   snapshot.pairing = engine ? engine.pairInfo() : null;
   snapshot.mirrors = engine ? engine.mirrorStatus() : [];
@@ -1146,9 +1148,12 @@ async function handleCommand(command) {
           if (!["default", "claude", "codex", "opencode"].includes(command.agent)) return { id, ok: false, error: "Agent must be default, claude, codex or opencode." };
           config.conflicts.agent = command.agent;
         }
+        if (command.aiCommits !== undefined) {
+          config.conflicts.aiCommits = command.aiCommits === true;
+        }
         saveConfig(config);
         broadcastStatus();
-        return { id, ok: true, data: { ai: config.conflicts.ai, agent: config.conflicts.agent } };
+        return { id, ok: true, data: { ai: config.conflicts.ai, aiCommits: config.conflicts.aiCommits === true, agent: config.conflicts.agent } };
       }
       case "session.auto": {
         if (command.enabled !== undefined) config.session.autoPush = command.enabled === true;

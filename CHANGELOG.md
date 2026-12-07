@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.5
+
+- AI-Assisted Folder Commits & Conflict Resolution: added opt-in `aiCommits` (commit messages generated from staged diffs) and `mergePeerWithAi` (automatic resolution when `conflicts.ai === "auto"` or on-demand **Resolve with AI** button in `FoldersTab.qml`), reusing `daemon/aiconflict.mjs` secret-detection and headless agent safeguards.
+
 ## 0.11.4
 
 - Test: `daemon/test/e2e-remote.sh` now configures a synced folder (`~/syncbox`) so `onFolderChange()` triggers during public-relay `EOSE`, `endpoint:` announcements, and `probeRemoteEndpoints` are covered end-to-end.

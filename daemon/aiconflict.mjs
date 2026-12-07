@@ -20,6 +20,8 @@ export const MAX_AI_BYTES = 60 * 1024;
 const TIMEOUT_MS = 120000;
 export const OPEN = "<<<RESOLVED";
 export const CLOSE = "RESOLVED>>>";
+export const COMMIT_OPEN = "<<<COMMIT";
+export const COMMIT_CLOSE = "COMMIT>>>";
 
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
@@ -119,6 +121,14 @@ export function defaultAgent({ execFileImpl = execFile } = {}) {
   return new Promise((resolve) => execFileImpl("omarchy-default-agent", { timeout: 3000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim())));
 }
 
+export async function selectAgentRunner(choice = "default", { which = whichAgent, getDefault = defaultAgent } = {}) {
+  const agent = choice === "default" ? await getDefault() : choice;
+  const runner = RUNNERS[agent];
+  if (!runner) return { ok: false, reason: agent ? `${agent} cannot be run headless here; resolve by hand or pick claude, codex or opencode` : "no default agent is set (omarchy default agent <name>)" };
+  if (!(await which(runner.cmd))) return { ok: false, reason: `${agent} is not installed` };
+  return { ok: true, agent, runner };
+}
+
 /**
  * Ask an agent for a resolution. Returns { ok: true, content, agent } or
  * { ok: false, reason }. `choice` is "default" or a harness id.
@@ -128,10 +138,9 @@ export async function aiResolve({ id, base, local, incoming, host, choice = "def
   const total = Buffer.byteLength(`${base ?? ""}${local}${incoming}`, "utf8");
   if (total > MAX_AI_BYTES) return { ok: false, reason: "the file is too large to hand to an agent" };
 
-  const agent = choice === "default" ? await getDefault() : choice;
-  const runner = RUNNERS[agent];
-  if (!runner) return { ok: false, reason: agent ? `${agent} cannot be run headless here; resolve by hand or pick claude, codex or opencode` : "no default agent is set (omarchy default agent <name>)" };
-  if (!(await which(runner.cmd))) return { ok: false, reason: `${agent} is not installed` };
+  const selected = await selectAgentRunner(choice, { which, getDefault });
+  if (!selected.ok) return { ok: false, reason: selected.reason };
+  const { agent, runner } = selected;
 
   const prompt = buildPrompt({ id, base, local, incoming });
   const sandbox = await mkdtemp(join(tmpdir(), "nostr-sync-ai-"));
@@ -146,4 +155,50 @@ export async function aiResolve({ id, base, local, incoming, host, choice = "def
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
+}
+
+/**
+ * Ask the user's coding agent for a concise single-line git commit message.
+ * Returns { ok: true, message, agent } or { ok: false, reason }.
+ */
+export async function aiCommitMessage({ diff, files = [], deviceName = "Desktop", choice = "default" }, { run = defaultRun, which = whichAgent, getDefault = defaultAgent } = {}) {
+  const diffText = String(diff || "").slice(0, 16 * 1024);
+  if (!diffText.trim()) return { ok: false, reason: "empty diff" };
+  if (looksSensitive(diffText)) return { ok: false, reason: "the diff looks like it contains a secret, so it was not sent to an AI agent" };
+
+  const selected = await selectAgentRunner(choice, { which, getDefault });
+  if (!selected.ok) return { ok: false, reason: selected.reason };
+  const { agent, runner } = selected;
+
+  const prompt = [
+    `Write a concise single-line git commit message (<= 72 chars, imperative mood) for changes synced from "${deviceName}".`,
+    files.length ? `Changed files: ${files.slice(0, 20).join(", ")}` : "",
+    `Reply with ONLY the commit message between ${COMMIT_OPEN} and ${COMMIT_CLOSE}.`,
+    "",
+    "=== DIFF ===",
+    diffText,
+    "=== END ===",
+  ].filter(Boolean).join("\n");
+
+  const sandbox = await mkdtemp(join(tmpdir(), "nostr-sync-ai-commit-"));
+  try {
+    const res = await run(runner.cmd, runner.args(prompt), { input: runner.stdin ? prompt : undefined, cwd: sandbox, timeout: 30000 });
+    if (!res.ok) return { ok: false, reason: `${agent} failed: ${res.error || "no output"}` };
+    const text = String(res.stdout || "");
+    const start = text.indexOf(COMMIT_OPEN);
+    const end = text.lastIndexOf(COMMIT_CLOSE);
+    if (start === -1 || end === -1 || end < start) return { ok: false, reason: `${agent} did not return a commit message` };
+    const msg = text.slice(start + COMMIT_OPEN.length, end).trim().split(/\r?\n/)[0].trim().slice(0, 100);
+    if (!msg || looksSensitive(msg)) return { ok: false, reason: "invalid commit message" };
+    return { ok: true, message: msg, agent };
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Ask the user's coding agent to resolve a single git merge-conflicted file.
+ */
+export async function aiResolveGitFile({ path, base, local, incoming, choice = "default" }, deps = {}) {
+  return aiResolve({ id: path, base, local, incoming, host: { device: "", tags: [] }, choice }, deps);
 }
