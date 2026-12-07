@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- Auto-commit folder changes: `autoCommitWorktree` in `daemon/folders.mjs` and `daemon/foldersync.mjs` automatically stages and commits dirty/untracked local changes before snapshotting and merging peer changes so folder sync no longer stalls waiting for manual commits.
+- Faster & remote-aware automatic folder sync: `folderTimer` in `daemon/sync-daemon.mjs` now runs every 45 seconds (down from 3 minutes) and uses `engine.isConnected()` so automatic folder sync runs in Remote mode as well as Home mode; incoming `endpoint:` and public-relay `EOSE` events also trigger folder sync.
+
 ## 0.11.0
 
 - Remote Sync over Public Relays: sync across public Nostr relays (`wss://nostr-01.yakihonne.com`, `wss://relay.ditto.pub`, `wss://relay.primal.net`, plus any configured NIP-65 relays) using NIP-59 gift-wrapped events (`kind 1059` + `kind 13` seal + ephemeral keys) so metadata and persistent machine keys stay hidden.

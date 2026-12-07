@@ -1828,9 +1828,9 @@ async function main() {
     setTimeout(() => scheduleFolderSync(), 10000).unref?.();
     folderTimer = setInterval(() => {
       if (!config.folders || config.folders.length === 0) return;
-      if (!relayHandle && !(engine && engine.connected)) return;
+      if (!relayHandle && !(engine && engine.isConnected())) return;
       folderSync.syncAll({ auto: true }).catch((error) => log(`folder sync: ${error.message}`));
-    }, 3 * 60 * 1000);
+    }, 45 * 1000);
     folderTimer.unref?.();
   }
 

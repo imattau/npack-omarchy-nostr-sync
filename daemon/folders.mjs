@@ -345,7 +345,23 @@ export async function untrackedCollisions(repoPath, ref) {
   return untracked.filter((path) => peer.has(path)).slice(0, 50);
 }
 
-export async function mergePeer(repoPath, remoteRef, { strategy = "", timeout = 120000 } = {}) {
+export async function autoCommitWorktree(repoPath, { deviceName = "Desktop", timeout = 120000 } = {}) {
+  const status = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=normal"])).trim();
+  if (!status) return { ok: true, committed: false };
+  await git(repoPath, ["add", "-A", "--ignore-errors"], { timeout });
+  const staged = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=no"])).trim();
+  if (!staged) return { ok: true, committed: false };
+  const name = (await gitOrEmpty(repoPath, ["config", "--get", "user.name"])).trim() || String(deviceName || "Omarchy").slice(0, 60);
+  const email = (await gitOrEmpty(repoPath, ["config", "--get", "user.email"])).trim() || "nostr-sync@localhost";
+  await git(
+    repoPath,
+    ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "commit", "-m", `nostr-sync: auto-commit (${name})`, "--no-verify", "--no-gpg-sign"],
+    { timeout },
+  );
+  return { ok: true, committed: true };
+}
+
+export async function mergePeer(repoPath, remoteRef, { strategy = "", timeout = 120000, autoCommit = true, deviceName = "Desktop" } = {}) {
   const ref = `refs/remotes/nostr-sync/${remoteRef}`;
   const head = (await gitOrEmpty(repoPath, ["rev-parse", "--verify", "HEAD"])).trim();
   const harvest = async () => {
@@ -359,7 +375,13 @@ export async function mergePeer(repoPath, remoteRef, { strategy = "", timeout = 
     await git(repoPath, ["checkout", "-B", branch, ref], { timeout });
     return { ok: true, adopted: true, files: [] };
   }
-  const dirty = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=no"])).trim();
+  let dirty = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=no"])).trim();
+  let collisions = await untrackedCollisions(repoPath, ref);
+  if (autoCommit && (dirty || collisions.length)) {
+    await autoCommitWorktree(repoPath, { deviceName, timeout });
+    dirty = (await gitOrEmpty(repoPath, ["status", "--porcelain", "--untracked-files=no"])).trim();
+    collisions = await untrackedCollisions(repoPath, ref);
+  }
   if (dirty) return { ok: false, dirty: true, files: [] };
   // is-ancestor reports through its exit code, so run it directly instead of
   // through gitOrEmpty, which would hide both answers.
@@ -369,7 +391,6 @@ export async function mergePeer(repoPath, remoteRef, { strategy = "", timeout = 
   if (alreadyMerged) return { ok: true, already: true, files: [] };
   // Git refuses to overwrite an untracked file with a merge. Report the
   // collision instead of surfacing git's raw fatal error.
-  const collisions = await untrackedCollisions(repoPath, ref);
   if (collisions.length) return { ok: false, untracked: collisions, files: collisions };
   const args = ["merge", "--no-edit", "--no-ff", "--allow-unrelated-histories"];
   if (strategy) args.push("-X", strategy);

@@ -181,6 +181,10 @@ export class SyncEngine {
     return defaultIdentity(this.config);
   }
 
+  isConnected() {
+    return this.connected || [...this.publicRelays.values()].some((m) => m.connected);
+  }
+
   relayUrl() {
     const relay = this.config.relay || {};
     if (relay.mode === "off" || relay.mode === "join-off") return "";
@@ -530,6 +534,7 @@ export class SyncEngine {
           this.synced = true;
           this.lastSyncAt = Date.now();
           this.pushUnsyncedToPublic();
+          if (this.config.folders?.length && typeof this.onFolderChange === "function") this.onFolderChange();
           this.changed();
         },
         onAuth: (m, challenge) => {
@@ -882,6 +887,7 @@ export class SyncEngine {
     if (docId.startsWith("endpoint:")) {
       if (payload && typeof payload === "object" && typeof payload.wsUrl === "string") {
         this.remoteEndpoints.set(author, { ...payload, device, updatedAt });
+        if (this.config.folders?.length && typeof this.onFolderChange === "function") this.onFolderChange();
         this.changed();
       }
       return;

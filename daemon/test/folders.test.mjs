@@ -214,3 +214,28 @@ test("git reports a clear timeout message instead of a generic Command failed er
     /timed out after 50ms/,
   );
 });
+
+test("mergePeer auto-commits dirty local changes instead of blocking sync", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "folders-autocommit-"));
+  const left = join(dir, "left");
+  const right = join(dir, "right");
+  await ensureGitRepo(left, { deviceName: "Left" });
+  writeFileSync(join(left, "base.txt"), "base\n");
+  await git(left, ["add", "-A"]);
+  await git(left, ["commit", "-m", "base"]);
+
+  await git(dir, ["clone", left, right]);
+  await ensureGitRepo(right, { deviceName: "Right" });
+
+  writeFileSync(join(right, "peer.txt"), "from-right\n");
+  await git(right, ["add", "-A"]);
+  await git(right, ["commit", "-m", "right"]);
+
+  // Left has uncommitted dirty + untracked changes
+  writeFileSync(join(left, "local.txt"), "dirty-local\n");
+  await git(left, ["fetch", right, "HEAD:refs/remotes/nostr-sync/peer-right"]);
+  const merged = await mergePeer(left, "peer-right", { deviceName: "Left" });
+  assert.equal(merged.ok, true);
+  assert.equal(readFileSync(join(left, "peer.txt"), "utf8"), "from-right\n");
+  assert.equal(readFileSync(join(left, "local.txt"), "utf8"), "dirty-local\n");
+});

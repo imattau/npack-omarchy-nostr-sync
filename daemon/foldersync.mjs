@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
+  autoCommitWorktree,
   ensureGitRepo,
   fetchPeers,
   folderRepoUrl,
@@ -229,6 +230,10 @@ export class FolderSync {
       const secret = this.secret();
       if (!secret) throw new Error("The sync identity has no secret key on this desktop.");
 
+      const autoCommit = folder.autoCommit !== false;
+      if (autoCommit) {
+        await autoCommitWorktree(target.path, { deviceName: this.config.deviceName });
+      }
       let pushed = false;
       let snapshot = null;
       if (folder.mode !== "pull") {
@@ -277,7 +282,10 @@ export class FolderSync {
         for (const ref of await listPeerRefs(target.path, own)) {
           const tip = await this.peekTip(target.path, `refs/remotes/nostr-sync/${ref}`);
           if (skipped[ref] && skipped[ref] === tip) continue;
-          const result = await mergePeer(target.path, ref);
+          const result = await mergePeer(target.path, ref, {
+            autoCommit: folder.autoCommit !== false,
+            deviceName: this.config.deviceName,
+          });
           if (result.ok) {
             merged += result.already ? 0 : 1;
             delete skipped[ref];
@@ -384,7 +392,11 @@ export class FolderSync {
       return this.withLock(async () => {
         const target = this.target(folder);
         if (!target) return { ok: false, error: "Folder path is outside the home directory." };
-        const result = await mergePeer(target.path, conflict.ref, { strategy: action === "ours" ? "ours" : "theirs" });
+        const result = await mergePeer(target.path, conflict.ref, {
+          strategy: action === "ours" ? "ours" : "theirs",
+          autoCommit: folder.autoCommit !== false,
+          deviceName: this.config.deviceName,
+        });
         if (!result.ok) {
           const reason = result.untracked && result.untracked.length
             ? `Untracked files block the merge: ${result.untracked.slice(0, 4).join(", ")}`
