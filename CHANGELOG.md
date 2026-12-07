@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- Remote Sync over Public Relays: sync across public Nostr relays (`wss://nostr-01.yakihonne.com`, `wss://relay.ditto.pub`, `wss://relay.primal.net`, plus any configured NIP-65 relays) using NIP-59 gift-wrapped events (`kind 1059` + `kind 13` seal + ephemeral keys) so metadata and persistent machine keys stay hidden.
+- NAT Traversal & External IP Discovery: added `daemon/nat.mjs` with UPnP IGD + NAT-PMP router port mapping and STUN (RFC 5389) → HTTPS IP-echo fallback when the router does not report an outside-facing IP.
+- Home / Remote Switch: added a one-click **Home | Remote** toggle in `SyncPopup.qml` and `MeshTab.qml`, bar tooltip indicator in `BarWidget.qml`, and `relay home` / `relay remote` / `relay nat` / `relay public` CLI commands.
+- Fix: clicking **Browse…** on Synced Folders now closes the popup before opening `FolderDialog` and automatically reopens the dashboard on accept/cancel, preventing the picker from opening behind the layer-shell popup.
+
 ## 0.10.4
 
 - Fix: timed-out `git` commands in Synced Folders (such as `git add -A` on very large directories) now report `git <cmd> timed out after <duration>` instead of a generic `Command failed: git -C ...` error, and `snapshotWorktree` cleans up leftover `.lock` files on its temporary index.
