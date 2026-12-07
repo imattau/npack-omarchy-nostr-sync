@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.4
+
+- Test: `daemon/test/e2e-remote.sh` now configures a synced folder (`~/syncbox`) so `onFolderChange()` triggers during public-relay `EOSE`, `endpoint:` announcements, and `probeRemoteEndpoints` are covered end-to-end.
+
 ## 0.11.3
 
 - Fix: `engine.onFolderChange` in `daemon/sync-daemon.mjs` now handles calls with no `folder` argument (triggered by public-relay `EOSE`, `endpoint:` announcements, and `probeRemoteEndpoints`) by calling `scheduleFolderSync()`, preventing an uncaught `TypeError: Cannot read properties of undefined (reading 'deleted')` crash on startup/sync.

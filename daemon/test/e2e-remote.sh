@@ -57,6 +57,8 @@ c.relay.publicRelays = [pubUrl];
 c.relay.stunServers = ["127.0.0.1:1"]; // force fallback to IP echo service
 c.relay.ipEchoUrls = [echoUrl];
 if (device === "homebox") c.relay.publicEndpoint = \`ws://127.0.0.1:\${port}\`;
+c.folders = [{ id: "f-e2e", name: "syncbox", path: "~/syncbox", mode: "two-way", auto: true, updatedAt: Date.now(), repo: { npub: "npub1e2e", identifier: "syncbox" }, excludes: [] }];
+fs.mkdirSync(path.join(home, "syncbox"), { recursive: true });
 const file = path.join(home, ".config", "omarchy", "nostr-sync", "config.json");
 fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, JSON.stringify(c), { mode: 0o600 });
