@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.3
+
+- Fix: `engine.onFolderChange` in `daemon/sync-daemon.mjs` now handles calls with no `folder` argument (triggered by public-relay `EOSE`, `endpoint:` announcements, and `probeRemoteEndpoints`) by calling `scheduleFolderSync()`, preventing an uncaught `TypeError: Cannot read properties of undefined (reading 'deleted')` crash on startup/sync.
+
 ## 0.11.2
 
 - Remote Direct Endpoint Auto-Wiring: Remote machines now automatically probe Home's gift-wrapped `endpoint:` announcement (`probeTcpEndpoint` / `probeRemoteEndpoints` in `daemon/engine.mjs`) and route `relayUrl()`, `graspBaseUrl()`, and `blossomBaseUrl()` through it when reachable, falling back cleanly to public relays when unreachable.

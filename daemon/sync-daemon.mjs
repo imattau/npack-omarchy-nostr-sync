@@ -1798,6 +1798,10 @@ async function main() {
   });
   await folderSync.load();
   engine.onFolderChange = (folder) => {
+    if (!folder) {
+      scheduleFolderSync();
+      return;
+    }
     if (folder.deleted) {
       folderSync.cleanup(folder).catch((error) => log(`folder cleanup: ${error.message}`));
       return;
